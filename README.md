@@ -108,6 +108,47 @@ reliably distinguish dialogue from internal monologue in source syntax, so
 character say statements are classified as dialogue. Treat this output as an
 extracted comparison reference, not automatically verified ground truth.
 
+### Run with automatic pipeline detection
+
+Pass a supported file or folder to the launcher for your operating system. Both
+launchers select Pipeline 2 for `.rpy` inputs and Pipeline 1 for novel formats
+(`.txt`, `.md`, `.html`, `.htm`, `.xhtml`, or `.epub`). For folders, they detect
+the type from the contents; folders containing both types are rejected to avoid
+choosing the wrong pipeline.
+
+#### Windows (PowerShell)
+
+From PowerShell at the repository root:
+
+```powershell
+.\run.ps1 data/raw/vn/my_story/1_script.rpy
+.\run.ps1 data/raw/vn/my_story
+.\run.ps1 data/raw/wn/my_story/1_novel.html
+.\run.ps1 data/raw/wn/my_story
+```
+
+#### Linux (Bash)
+
+From the repository root, make the script executable once, then run it:
+
+```bash
+chmod +x run.sh
+./run.sh data/raw/vn/my_story/1_script.rpy
+./run.sh data/raw/vn/my_story
+./run.sh data/raw/wn/my_story/1_novel.html
+./run.sh data/raw/wn/my_story
+```
+
+Both launchers write JSON under `data/output/pipeline2_vn/` or
+`data/output/pipeline1_wn/`, grouped by the input's parent folder (for a file)
+or folder name (for a folder). For example, the first command writes
+`data/output/pipeline2_vn/my_story/1_script.json`. Folder inputs produce
+`<folder-name>.json` inside their output folder. Pipeline 1 folder inputs must
+have their chapter files directly inside the folder; Pipeline 2 searches
+recursively for `.rpy` files. The PowerShell script uses the repository
+`.venv` when available, otherwise `python` from `PATH`. The Bash script uses
+`.venv/bin/python`, then `python3` or `python` from `PATH`.
+
 ### 6. Run Tests
 
 ```bash
