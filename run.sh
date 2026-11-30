@@ -101,4 +101,15 @@ else
 fi
 
 printf 'Detected Pipeline %s.\nOutput: %s\n' "$pipeline" "$output_path"
-"$python_bin" "$main_path" --pipeline "$pipeline" "$source_path" -o "$output_path"
+if [[ "$is_directory" == true && "$pipeline" == 2 ]]; then
+    source_prefix=${source_path%/}
+    while IFS= read -r -d '' rpy_file; do
+        relative_source_path=${rpy_file#"$source_prefix"/}
+        relative_output_path=${relative_source_path%.*}.json
+        output_path="$script_dir/data/output/pipeline2_vn/$story_name/$relative_output_path"
+        printf 'Extracting: %s\nOutput: %s\n' "$relative_source_path" "$output_path"
+        "$python_bin" "$main_path" --pipeline 2 "$rpy_file" -o "$output_path"
+    done < <(find "$source_path" -type f -iname '*.rpy' -print0)
+else
+    "$python_bin" "$main_path" --pipeline "$pipeline" "$source_path" -o "$output_path"
+fi

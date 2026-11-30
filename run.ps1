@@ -70,6 +70,23 @@ if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
     $python = $pythonCommand.Source
 }
 
+if ($source.PSIsContainer -and $pipeline -eq "2") {
+    $sourcePrefix = $source.FullName.TrimEnd([char[]]@('\', '/')) + [System.IO.Path]::DirectorySeparatorChar
+    foreach ($renpyFile in $renpyFiles) {
+        $relativeSourcePath = $renpyFile.FullName.Substring($sourcePrefix.Length)
+        $relativeOutputPath = [System.IO.Path]::ChangeExtension($relativeSourcePath, ".json")
+        $outputPath = Join-Path $PSScriptRoot "data\output\pipeline2_vn\$storyName\$relativeOutputPath"
+
+        Write-Host "Extracting: $relativeSourcePath"
+        Write-Host "Output: $outputPath"
+        & $python $mainPath --pipeline $pipeline $renpyFile.FullName -o $outputPath
+        if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+        }
+    }
+    return
+}
+
 Write-Host "Detected Pipeline $pipeline."
 Write-Host "Output: $outputPath"
 & $python $mainPath --pipeline $pipeline $source.FullName -o $outputPath

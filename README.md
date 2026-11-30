@@ -142,8 +142,13 @@ chmod +x run.sh
 Both launchers write JSON under `data/output/pipeline2_vn/` or
 `data/output/pipeline1_wn/`, grouped by the input's parent folder (for a file)
 or folder name (for a folder). For example, the first command writes
-`data/output/pipeline2_vn/my_story/1_script.json`. Folder inputs produce
-`<folder-name>.json` inside their output folder. Pipeline 1 folder inputs must
+`data/output/pipeline2_vn/my_story/1_script.json`. A Pipeline 1 folder produces
+one `<folder-name>.json`, because its files are chapters of one novel. A
+Pipeline 2 folder produces a separate JSON for each `.rpy` file, preserving any
+subfolder structure under the output story folder. For example, passing
+`data/raw/vn/my_story` with `1_script.rpy` and `2_script.rpy` produces
+`data/output/pipeline2_vn/my_story/1_script.json` and
+`data/output/pipeline2_vn/my_story/2_script.json`. Pipeline 1 folder inputs must
 have their chapter files directly inside the folder; Pipeline 2 searches
 recursively for `.rpy` files. The PowerShell script uses the repository
 `.venv` when available, otherwise `python` from `PATH`. The Bash script uses
