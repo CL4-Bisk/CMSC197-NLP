@@ -1,0 +1,115 @@
+from pathlib import Path
+
+import pytest
+
+from src.extractor.renpy_parser import (
+    RenPySyntaxWarning,
+    extract_vnscript,
+    parse_renpy_text,
+)
+from src.schema import LineType, PipelineType, SourceType
+
+
+def test_extracts_labels_scenes_lines_speakers_and_sprite_emotion():
+    source = '''define e = Character("Eileen", image="eileen")
+define narrator = Character(None)
+
+label start:
+    scene bg classroom
+    show eileen happy at left
+    e "It's ready."
+    "The room fell quiet."
+    narrator "A new day began."
+
+label ending:
+    scene bg station
+    e "Goodbye."
+'''
+
+    script = parse_renpy_text(source, title="Example", source_name="story.rpy")
+
+    assert script.meta.source_type == SourceType.VISUAL_NOVEL
+    assert script.meta.pipeline == PipelineType.PIPELINE_2
+    assert [event.label for event in script.events] == ["start", "ending"]
+    assert script.events[0].scenarios[0].background == "bg classroom"
+    assert script.events[0].scenarios[0].name == "bg classroom"
+    assert [line.type for line in script.events[0].scenarios[0].lines] == [
+        LineType.DIALOGUE,
+        LineType.NARRATION,
+        LineType.NARRATION,
+    ]
+
+    dialogue, narration, narrator_line = script.events[0].scenarios[0].lines
+    eileen = script.characters[0]
+    assert dialogue.speaker == eileen.id
+    assert dialogue.emotions[0].label == "joy"
+    assert dialogue.source_ref.file == "story.rpy"
+    assert dialogue.source_ref.line == 7
+    assert narration.speaker is None
+    assert narrator_line.speaker is None
+    assert script.events[1].scenarios[0].background == "bg station"
+    assert script.events[1].scenarios[0].lines[0].text == "Goodbye."
+
+
+def test_scene_change_starts_scenario_and_tracks_character_presence():
+    source = '''define e = Character("Eileen", image="eileen")
+label start:
+    show eileen sad
+    e "I am worried."
+    scene bg garden
+    e "It is quiet here."
+'''
+
+    script = parse_renpy_text(source)
+    event = script.events[0]
+
+    assert len(event.scenarios) == 2
+    assert event.scenarios[0].background is None
+    assert event.scenarios[0].lines[0].emotions[0].label == "sadness"
+    assert event.scenarios[1].background == "bg garden"
+    assert event.scenarios[1].lines[0].emotions == []
+    assert event.characters == [script.characters[0].id]
+
+
+def test_menu_choices_are_not_dialogue_and_warn_that_branches_are_flattened():
+    source = '''define e = Character("Eileen")
+label start:
+    menu:
+        "Go left":
+            e "The left path."
+        "Go right":
+            e "The right path."
+    e "We continue."
+'''
+
+    with pytest.warns(RenPySyntaxWarning, match="menu branches"):
+        script = parse_renpy_text(source)
+
+    lines = script.events[0].scenarios[0].lines
+    assert [line.text for line in lines] == [
+        "The left path.",
+        "The right path.",
+        "We continue.",
+    ]
+
+
+def test_folder_input_is_naturally_sorted_and_source_paths_are_relative(tmp_path: Path):
+    (tmp_path / "chapter_10.rpy").write_text(
+        'label ten:\n    "Ten."\n', encoding="utf-8"
+    )
+    (tmp_path / "chapter_2.rpy").write_text(
+        'label two:\n    "Two."\n', encoding="utf-8"
+    )
+
+    script = extract_vnscript(tmp_path)
+
+    assert [event.label for event in script.events] == ["two", "ten"]
+    assert script.events[0].scenarios[0].lines[0].source_ref.file == "chapter_2.rpy"
+
+
+def test_rejects_non_rpy_file(tmp_path: Path):
+    source = tmp_path / "script.txt"
+    source.write_text('label start:\n    "Text."\n', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Expected a .rpy file"):
+        extract_vnscript(source)
