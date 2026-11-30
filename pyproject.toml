@@ -1,3 +1,10 @@
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+markers = [
+    "slow: marks tests as slow (requires spaCy models and/or sentence-transformers)",
+]
+# Exclude slow tests by default (they load heavy ML models)
+# Run with: pytest -m slow  (to run slow tests only)
+# Or: pytest -k "not slow"  (to run fast tests only)
+addopts = "-m 'not slow' -p no:xdist"

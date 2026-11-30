@@ -2,6 +2,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Optional
+import math
 from pydantic import BaseModel, Field, computed_field, model_validator
 
 import yaml
@@ -59,6 +60,10 @@ class SourceRef(BaseModel):
 	char_end: 	Optional[int] = None
 
 
+# Default dialogue box limit (typical VN: 200-300 chars per box)
+DEFAULT_DIALOGUE_BOX_LIMIT = 280
+
+
 class ScriptLine(BaseModel):
 	id: 		str = Field(..., examples=["ln_000123"])
 	text: 		str
@@ -72,6 +77,20 @@ class ScriptLine(BaseModel):
 		if self.type == LineType.NARRATION and self.speaker is not None:
 			raise ValueError("Narration lines must have speaker=None.")
 		return self
+
+	@computed_field
+	@property
+	def dialogue_box_count(self) -> int:
+		"""Number of dialogue boxes this line would occupy."""
+		if not self.text:
+			return 0
+		return max(1, math.ceil(len(self.text) / DEFAULT_DIALOGUE_BOX_LIMIT))
+
+	@computed_field
+	@property
+	def exceeds_dialogue_box(self) -> bool:
+		"""True if line exceeds single box limit."""
+		return len(self.text) > DEFAULT_DIALOGUE_BOX_LIMIT
 
 class TimeOfDay(str, Enum):
     MORNING = "morning"
