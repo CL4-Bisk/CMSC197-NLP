@@ -849,3 +849,118 @@ segmenter:
   min_pov_run_lines: 5
   min_pov_run_ratio: 0.2
 ```
+
+---
+
+## Dialogue Box Limits
+
+### Purpose
+Visual novels display dialogue in fixed-size boxes (typically 200-300 characters). This module adds validation and optional splitting for lines exceeding the box limit.
+
+### Schema Fields (`ScriptLine`)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `dialogue_box_count` | `int` (computed) | Boxes needed (0 for narration, ≥1 for dialogue/monologue) |
+| `exceeds_dialogue_box` | `bool` (computed) | `True` if text length > `DEFAULT_DIALOGUE_BOX_LIMIT` |
+
+**Default limit:** 280 characters (configurable via `DEFAULT_DIALOGUE_BOX_LIMIT` in `schema.py`)
+
+### Example Output
+
+```json
+{
+  "id": "ln_1_102_002",
+  "text": "I guess in my role as one of the members here, it's my duty to preserve the healthy environment of t...",
+  "type": "dialogue",
+  "speaker": "char_001",
+  "dialogue_box_count": 2,
+  "exceeds_dialogue_box": true
+}
+```
+
+### Export Validation
+
+During export (`main.py`), a validation pass runs:
+
+```
+⚠ Dialogue box limit violations (1):
+  Line ln_1_102_002 (dialogue) exceeds dialogue box limit: 338 chars > 280 (2 boxes needed)
+```
+
+### Utility Functions (`src/converter/utils.py`)
+
+```python
+from src.converter.utils import split_long_dialogue_lines, validate_dialogue_box_limits
+
+# Auto-split long dialogue/monologue lines
+lines = split_long_dialogue_lines(lines, max_chars=280)
+# Result: each chunk becomes a separate ScriptLine with same speaker/emotions on first chunk
+
+# Validate without splitting
+violations = validate_dialogue_box_limits(lines, max_chars=280)
+# Returns: list[(ScriptLine, warning_message)]
+```
+
+### Enable Auto-Splitting (Optional)
+
+In `main.py`, uncomment to auto-split during export:
+
+```python
+from src.converter.utils import split_long_dialogue_lines
+
+for evt in script.events:
+    for scn in evt.scenarios:
+        scn.lines = split_long_dialogue_lines(scn.lines, DEFAULT_DIALOGUE_BOX_LIMIT)
+```
+
+**Split behavior:**
+- Splits on word boundaries (preserves whole words)
+- First chunk keeps original ID, emotions, speaker
+- Subsequent chunks get `_part2`, `_part3` suffixes
+- Emotions only on first chunk (avoids duplication)
+
+### Configuration
+
+| Location | Setting | Default |
+|----------|---------|---------|
+| `src/schema.py` | `DEFAULT_DIALOGUE_BOX_LIMIT` | 280 |
+| `configs/pipeline1.yaml` | (not yet exposed) | — |
+
+To customize per project, modify `DEFAULT_DIALOGUE_BOX_LIMIT` in `src/schema.py`:
+
+```python
+# src/schema.py
+DEFAULT_DIALOGUE_BOX_LIMIT = 300  # Your VN engine's box size
+```
+
+---
+
+## Module: `src/converter/utils.py`
+
+### Public API
+
+```python
+from src.converter.utils import (
+    split_long_dialogue_lines,      # list[ScriptLine] -> list[ScriptLine]
+    validate_dialogue_box_limits,   # list[ScriptLine] -> list[(ScriptLine, str)]
+)
+```
+
+### Function Signatures
+
+```python
+def split_long_dialogue_lines(
+    lines: list[ScriptLine],
+    max_chars: int = DEFAULT_DIALOGUE_BOX_LIMIT,
+) -> list[ScriptLine]:
+    """Split dialogue/monologue lines exceeding max_chars into multiple lines."""
+    ...
+
+def validate_dialogue_box_limits(
+    lines: list[ScriptLine],
+    max_chars: int = DEFAULT_DIALOGUE_BOX_LIMIT,
+) -> list[tuple[ScriptLine, str]]:
+    """Return violations: [(line, warning_message), ...]"""
+    ...
+```

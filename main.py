@@ -26,6 +26,7 @@ from src.converter.characters import (
 )
 from src.converter.emotions import tag_emotions, EmotionConfig
 from src.converter.segmenter import segment_events, SegmenterConfig
+from src.converter.utils import split_long_dialogue_lines, validate_dialogue_box_limits
 from src.schema import (
     VNScript,
     ScriptMeta,
@@ -37,6 +38,7 @@ from src.schema import (
     PlotEvent,
     Scenario,
     TimeOfDay,
+    DEFAULT_DIALOGUE_BOX_LIMIT,
 )
 
 
@@ -176,6 +178,25 @@ def main():
 
     print("Building VNScript...")
     script = convert_to_vnscript_from_events(events, characters, args.source)
+
+    # Dialogue box validation
+    all_lines = []
+    for evt in script.events:
+        for scn in evt.scenarios:
+            all_lines.extend(scn.lines)
+
+    violations = validate_dialogue_box_limits(all_lines, DEFAULT_DIALOGUE_BOX_LIMIT)
+    if violations:
+        print(f"\n⚠ Dialogue box limit violations ({len(violations)}):")
+        for line, msg in violations[:10]:
+            print(f"  {msg}")
+        if len(violations) > 10:
+            print(f"  ... and {len(violations) - 10} more")
+
+    # Optional: split long lines (uncomment to enable)
+    # for evt in script.events:
+    #     for scn in evt.scenarios:
+    #         scn.lines = split_long_dialogue_lines(scn.lines, DEFAULT_DIALOGUE_BOX_LIMIT)
 
     # Output
     output_data = script.model_dump(mode="json")
