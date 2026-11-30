@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Pipeline 1 (Converter): Web Novel → Structured VN Script.
+"""Convert web novels or extract Ren'Py scripts as structured VNScript JSON.
 
 Usage:
     python main.py path/to/novel.txt          # Process single file
     python main.py path/to/novel_folder/      # Process folder (one file per chapter)
     python main.py path/to/novel.txt -o out.json  # Specify output
     python main.py --config configs/pipeline1.yaml path/to/novel.txt
+    python main.py --pipeline 2 path/to/script.rpy
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from src.converter.characters import (
 )
 from src.converter.emotions import tag_emotions, EmotionConfig
 from src.converter.segmenter import segment_events, SegmenterConfig
+from src.extractor.renpy_parser import extract_vnscript
 from src.schema import (
     VNScript,
     ScriptMeta,
@@ -132,13 +134,46 @@ def convert_to_vnscript_from_events(
     return VNScript(meta=meta, characters=char_entries, events=events)
 
 
+def write_vnscript(script: VNScript, output: str | None) -> None:
+    output_data = script.model_dump(mode="json")
+    if output:
+        out_path = Path(output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with out_path.open("w", encoding="utf-8") as file:
+            json.dump(output_data, file, ensure_ascii=False, indent=2)
+        print(f"Written to {out_path}")
+    else:
+        json.dump(output_data, sys.stdout, ensure_ascii=False, indent=2)
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Pipeline 1: Web Novel → VN Script")
-    parser.add_argument("source", help="Path to novel file/folder, or raw text (with --is-text)")
+    parser = argparse.ArgumentParser(description="Web Novel converter and Ren'Py extractor")
+    parser.add_argument(
+        "source",
+        help="Path to novel or Ren'Py source; use --is-text for raw Pipeline 1 text",
+    )
+    parser.add_argument(
+        "--pipeline",
+        choices=("1", "2"),
+        default="1",
+        help="Pipeline to run: 1 converts a web novel; 2 extracts a Ren'Py script",
+    )
     parser.add_argument("-o", "--output", help="Output JSON path")
     parser.add_argument("--config", default="configs/pipeline1.yaml", help="Config YAML path")
     parser.add_argument("--is-text", action="store_true", help="Treat source as raw text, not file path")
     args = parser.parse_args()
+
+    if args.pipeline == "2":
+        if args.is_text:
+            parser.error("--is-text is only supported by Pipeline 1")
+        print(f"Extracting Ren'Py script: {args.source}", file=sys.stderr)
+        script = extract_vnscript(args.source)
+        print(
+            f"Found {len(script.characters)} characters and {len(script.events)} labels/events.",
+            file=sys.stderr,
+        )
+        write_vnscript(script, args.output)
+        return
 
     # Load config
     config = load_config(args.config)
@@ -177,17 +212,7 @@ def main():
     print("Building VNScript...")
     script = convert_to_vnscript_from_events(events, characters, args.source)
 
-    # Output
-    output_data = script.model_dump(mode="json")
-
-    if args.output:
-        out_path = Path(args.output)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(out_path, "w", encoding="utf-8") as f:
-            json.dump(output_data, f, ensure_ascii=False, indent=2)
-        print(f"Written to {out_path}")
-    else:
-        json.dump(output_data, sys.stdout, ensure_ascii=False, indent=2)
+    write_vnscript(script, args.output)
 
 
 if __name__ == "__main__":
