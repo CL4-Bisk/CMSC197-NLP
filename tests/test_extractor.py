@@ -73,6 +73,22 @@ label start:
     assert event.characters == [script.characters[0].id]
 
 
+def test_unknown_show_tags_do_not_create_characters():
+    source = '''define n = Character("Natsuki")
+label start:
+    show natsuki idle
+    show natsukipissed idle
+    show natsukim idle
+    n "Are you alright?"
+'''
+
+    script = parse_renpy_text(source)
+    event = script.events[0]
+
+    assert [character.name for character in script.characters] == ["Natsuki"]
+    assert event.characters == [script.characters[0].id]
+
+
 def test_say_attributes_map_to_emotions():
     source = '''define lord = Character("Lord", image="lord")
 label start:

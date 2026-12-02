@@ -135,7 +135,7 @@ class _Parser:
             scenario.background = background
         self.visible_emotions.clear()
 
-    def _character_for_tag(self, tag: str) -> CharacterInfo:
+    def _character_for_tag(self, tag: str) -> Optional[CharacterInfo]:
         return self.characters.for_tag(tag)
 
     def _append_line(
@@ -244,6 +244,8 @@ class _Parser:
             if show_match and show_match.group(1) not in {"screen", "expression"}:
                 tag, suffix = show_match.groups()
                 info = self._character_for_tag(tag)
+                if info is None:
+                    continue
                 event = self._ensure_event()
                 if info.entry.id not in event.characters:
                     event.characters.append(info.entry.id)

@@ -78,7 +78,7 @@ def parse_character_definition(line: str) -> Optional[CharacterDefinition]:
 
 @dataclass
 class RenPyCharacterRegistry:
-    """Collect declared and inferred characters and resolve Ren'Py speaker tags."""
+    """Collect declared characters and resolve Ren'Py speaker and image tags."""
     entries: list[CharacterEntry] = field(default_factory=list)
     by_variable: dict[str, CharacterInfo] = field(default_factory=dict)
     by_tag: dict[str, CharacterInfo] = field(default_factory=dict)
@@ -129,8 +129,5 @@ class RenPyCharacterRegistry:
         self.by_tag[variable.lower()] = info
         return info
 
-    def for_tag(self, tag: str) -> CharacterInfo:
-        info = self.by_tag.get(tag.lower())
-        if info is not None:
-            return info
-        return self.create(tag, tag, tag)
+    def for_tag(self, tag: str) -> Optional[CharacterInfo]:
+        return self.by_tag.get(tag.lower())
