@@ -7,7 +7,6 @@ they are not executed as a playable route.
 """
 from __future__ import annotations
 
-import ast
 import re
 import warnings
 from dataclasses import dataclass, field
@@ -17,7 +16,6 @@ from typing import Optional
 import yaml
 
 from src.schema import (
-    CharacterEntry,
     EmotionTag,
     LineType,
     PlotEvent,
@@ -29,35 +27,15 @@ from src.schema import (
     SourceType,
     VNScript,
 )
+from src.extractor.renpy_characters import CharacterInfo, RenPyCharacterRegistry
+from src.extractor.renpy_dialogue import parse_say_statement
 
 
 class RenPySyntaxWarning(UserWarning):
     """A Ren'Py construct affects execution but is not interpreted by this parser."""
 
 
-@dataclass
-class _CharacterInfo:
-    entry: CharacterEntry
-    is_narrator: bool = False
-
-
-@dataclass
-class _SayStatement:
-    speaker: Optional[str]
-    text: str
-    line_offset: int
-
-
-_CHARACTER_DEF_RE = re.compile(
-    r"^\s*(?:define|default)\s+([A-Za-z_]\w*)\s*=\s*(.+?)\s*$"
-)
 _LABEL_RE = re.compile(r"^\s*label\s+([\w.]+)(?:\s*\([^)]*\))?\s*:")
-_STRING_OPEN = re.compile(r"(?i:(?:br|rb|fr|rf|r|u|b|f)?)(\"\"\"|'''|\"|')")
-_SAY_KEYWORDS = {
-    "call", "default", "define", "elif", "else", "if", "init", "jump",
-    "label", "menu", "pass", "python", "return", "scene", "show", "hide",
-    "stop", "with", "while",
-}
 _OPAQUE_BLOCK_RE = re.compile(r"^(?:screen\b|python\s*:|init\s+python\s*:)")
 _FLOW_WARNING_RE = re.compile(r"^(?:if|elif|else|menu|jump|call|return|while)\b")
 
@@ -85,113 +63,6 @@ def _read_sources(source: str | Path) -> tuple[list[tuple[str, str]], str]:
     return [(path.name, path.read_text(encoding="utf-8-sig"))], path.stem
 
 
-def _call_name(node: ast.expr) -> Optional[str]:
-    if isinstance(node, ast.Name):
-        return node.id
-    if isinstance(node, ast.Attribute):
-        return node.attr
-    return None
-
-
-def _character_definition(line: str) -> Optional[tuple[str, str, Optional[str], bool]]:
-    match = _CHARACTER_DEF_RE.match(line)
-    if not match:
-        return None
-    variable, expression = match.groups()
-    try:
-        call = ast.parse(expression, mode="eval").body
-    except SyntaxError:
-        return None
-    if not isinstance(call, ast.Call) or _call_name(call.func) != "Character":
-        return None
-
-    who_node = call.args[0] if call.args else next(
-        (kw.value for kw in call.keywords if kw.arg in {"who", "name"}),
-        None,
-    )
-    try:
-        who = ast.literal_eval(who_node) if who_node is not None else None
-    except (ValueError, TypeError):
-        who = None
-    if who is not None and not isinstance(who, str):
-        who = None
-
-    image_node = next((kw.value for kw in call.keywords if kw.arg == "image"), None)
-    try:
-        image_tag = ast.literal_eval(image_node) if image_node is not None else None
-    except (ValueError, TypeError):
-        image_tag = None
-    if not isinstance(image_tag, str) or not image_tag:
-        image_tag = None
-
-    return variable, who or variable, image_tag, who is None
-
-
-def _string_at(text: str, start: int) -> Optional[tuple[str, int]]:
-    match = _STRING_OPEN.match(text, start)
-    if not match:
-        return None
-    prefix_and_quote = match.group(0)
-    quote = match.group(1)
-    prefix = prefix_and_quote[:-len(quote)].lower()
-    if "f" in prefix:
-        return None
-
-    content_start = match.end()
-    index = content_start
-    while index < len(text):
-        if text[index] == "\\":
-            index += 2
-            continue
-        if text.startswith(quote, index):
-            literal_end = index + len(quote)
-            literal = text[start:literal_end]
-            try:
-                value = ast.literal_eval(literal)
-            except (SyntaxError, ValueError):
-                return None
-            return (value, literal_end) if isinstance(value, str) else None
-        index += 1
-    return None
-
-
-def _first_string_start(text: str, start: int = 0) -> Optional[int]:
-    for match in _STRING_OPEN.finditer(text, start):
-        return match.start()
-    return None
-
-
-def _parse_say_statement(lines: list[str], index: int) -> Optional[_SayStatement]:
-    line = lines[index]
-    body = line.lstrip()
-    if not body or body.startswith("#"):
-        return None
-
-    if _STRING_OPEN.match(body):
-        source = body + ("\n" + "\n".join(lines[index + 1:]) if index + 1 < len(lines) else "")
-        parsed = _string_at(source, 0)
-        if parsed is None:
-            return None
-        text, end_offset = parsed
-        return _SayStatement(None, text, source[:end_offset].count("\n"))
-
-    speaker_match = re.match(r"([A-Za-z_]\w*)\b(.*)$", body)
-    if not speaker_match:
-        return None
-    speaker, remainder = speaker_match.groups()
-    if speaker.lower() in _SAY_KEYWORDS or "=" in remainder:
-        return None
-
-    string_start = _first_string_start(remainder)
-    if string_start is None:
-        return None
-    parsed = _string_at(remainder, string_start)
-    if parsed is None:
-        return None
-    text, _ = parsed
-    return _SayStatement(speaker, text, 0)
-
-
 def _load_expression_map() -> dict[str, str]:
     config_path = Path(__file__).resolve().parents[2] / "configs" / "emotions.yaml"
     with config_path.open(encoding="utf-8") as file:
@@ -207,9 +78,7 @@ class _Parser:
     sources: list[tuple[str, str]]
     title: str
     expression_map: dict[str, str]
-    characters: list[CharacterEntry] = field(default_factory=list)
-    character_by_var: dict[str, _CharacterInfo] = field(default_factory=dict)
-    character_by_tag: dict[str, _CharacterInfo] = field(default_factory=dict)
+    characters: RenPyCharacterRegistry = field(default_factory=RenPyCharacterRegistry)
     events: list[PlotEvent] = field(default_factory=list)
     current_event: Optional[PlotEvent] = None
     line_counter: int = 0
@@ -219,41 +88,7 @@ class _Parser:
     menu_indents: list[int] = field(default_factory=list)
 
     def register_characters(self) -> None:
-        for _, text in self.sources:
-            for line in text.splitlines():
-                definition = _character_definition(line)
-                if definition is None:
-                    continue
-                variable, name, image_tag, is_narrator = definition
-                if is_narrator:
-                    self.character_by_var[variable] = _CharacterInfo(
-                        CharacterEntry(id=f"narrator_{variable}", name=name), True
-                    )
-                    continue
-                info = self._new_character(variable, name, image_tag)
-                self.character_by_var[variable] = info
-
-    def _new_character(
-        self, variable: str, name: Optional[str] = None, image_tag: Optional[str] = None
-    ) -> _CharacterInfo:
-        existing = self.character_by_var.get(variable)
-        if existing:
-            return existing
-        image_tag = image_tag or variable
-        aliases = list(dict.fromkeys([variable, image_tag, name or variable]))
-        entry = CharacterEntry(
-            id=f"char_{len(self.characters) + 1:03d}",
-            name=name or variable,
-            aliases=aliases,
-            renpy_var=variable,
-            image_tag=image_tag,
-        )
-        info = _CharacterInfo(entry)
-        self.characters.append(entry)
-        self.character_by_var[variable] = info
-        self.character_by_tag[image_tag.lower()] = info
-        self.character_by_tag[variable.lower()] = info
-        return info
+        self.characters.register_sources(self.sources)
 
     def _warn(self, source_name: str, line_number: int, message: str) -> None:
         warnings.warn(
@@ -300,11 +135,8 @@ class _Parser:
             scenario.background = background
         self.visible_emotions.clear()
 
-    def _character_for_tag(self, tag: str) -> _CharacterInfo:
-        info = self.character_by_tag.get(tag.lower())
-        if info is not None:
-            return info
-        return self._new_character(tag, tag, tag)
+    def _character_for_tag(self, tag: str) -> CharacterInfo:
+        return self.characters.for_tag(tag)
 
     def _append_line(
         self,
@@ -320,9 +152,9 @@ class _Parser:
         emotions: list[EmotionTag] = []
 
         if speaker_var:
-            info = self.character_by_var.get(speaker_var)
+            info = self.characters.by_variable.get(speaker_var)
             if info is None and speaker_var.lower() != "narrator":
-                info = self._new_character(speaker_var)
+                info = self.characters.create(speaker_var)
             if info is not None and not info.is_narrator:
                 speaker_id = info.entry.id
                 line_type = LineType.DIALOGUE
@@ -423,12 +255,12 @@ class _Parser:
 
             hide_match = re.match(r"hide\s+([A-Za-z_]\w*)", stripped)
             if hide_match:
-                info = self.character_by_tag.get(hide_match.group(1).lower())
+                info = self.characters.by_tag.get(hide_match.group(1).lower())
                 if info:
                     self.visible_emotions.pop(info.entry.id, None)
                 continue
 
-            say = _parse_say_statement(lines, index)
+            say = parse_say_statement(lines, index)
             if say is not None:
                 self._append_line(
                     self._ensure_event(),
@@ -457,7 +289,7 @@ class _Parser:
                 pipeline=PipelineType.PIPELINE_2,
                 models={"extractor": "renpy-static-v1"},
             ),
-            characters=self.characters,
+            characters=self.characters.entries,
             events=self.events,
         )
 

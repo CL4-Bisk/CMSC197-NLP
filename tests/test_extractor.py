@@ -71,6 +71,26 @@ label start:
     assert event.characters == [script.characters[0].id]
 
 
+def test_character_definitions_with_display_interpolation_and_narrator_say():
+    source = r'''define marion = Character("Marion [marion_surname]", what_prefix="\"", what_suffix="\"", who_alt="Marion says, ")
+define narrator = Character(None)
+label start:
+    marion "We should go."
+    narrator "The room fell silent."
+'''
+
+    script = parse_renpy_text(source)
+    lines = script.events[0].scenarios[0].lines
+
+    assert len(script.characters) == 1
+    assert script.characters[0].name == "Marion [marion_surname]"
+    assert lines[0].text == "We should go."
+    assert lines[0].speaker == script.characters[0].id
+    assert lines[1].text == "The room fell silent."
+    assert lines[1].type == LineType.NARRATION
+    assert lines[1].speaker is None
+
+
 def test_menu_choices_are_not_dialogue_and_warn_that_branches_are_flattened():
     source = '''define e = Character("Eileen")
 label start:
