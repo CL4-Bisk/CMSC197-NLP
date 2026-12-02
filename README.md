@@ -72,6 +72,9 @@ python main.py "Chapter 1\n\nHe said \"Hello.\"" --is-text
 Pipeline 2 statically extracts reference VNScript JSON from plain-text Ren'Py
 `.rpy` files. It does not execute Ren'Py code.
 
+See [docs/PIPELINE_2_DOCS.md](docs/PIPELINE_2_DOCS.md) for a detailed guide to
+its architecture, parsing flow, output, and limitations.
+
 ```bash
 # Extract from a single .rpy file
 python main.py --pipeline 2 path/to/script.rpy
