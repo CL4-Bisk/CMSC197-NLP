@@ -161,6 +161,20 @@ class PipelineConfig:
 # Default Setting Prototypes
 # --------------------------------------------------------------------------- #
 
+DEFAULT_SETTING_PROTOTYPES: list[str] = [
+    # Cultivation settings
+    "sect courtyard", "training ground", "alchemy lab", "spirit beast forest",
+    "ancient ruins", "secret realm", "cultivation cave", "meditation chamber",
+    "auction house", "pill hall", "scripture pavilion", "disciplinary hall",
+    "grand hall", "throne room", "palace garden", "imperial palace",
+    # General settings
+    "forest at night", "forest day", "mountain path", "city street",
+    "restaurant", "inn bedroom", "tavern", "market", "battlefield",
+    "cave", "river", "lake", "cliff", "valley", "desert", "snowfield",
+    # Indoor
+    "bedroom", "study", "meeting room", "dining hall", "library",
+    "laboratory", "workshop", "prison cell", "dungeon",
+]
 
 
 # --------------------------------------------------------------------------- #
@@ -184,6 +198,7 @@ def load_config(path: str | Path) -> PipelineConfig:
         classifier=_build_classifier_config(raw.get("classifier", {})),
         characters=_build_character_config(raw.get("characters", {})),
         beats=_build_beats_config(raw.get("beats", {})),
+        cues=_build_cues_config(raw.get("cues", {})),
         emotions=_build_emotion_config(raw.get("emotions", {})),
         segmenter=_build_segmenter_config(raw.get("segmenter", {})),
         exporter=_build_exporter_config(raw.get("exporter", {})),
@@ -289,6 +304,9 @@ def merge_config(base: PipelineConfig, overrides: dict) -> PipelineConfig:
     return PipelineConfig(
         preprocess=_merge_dataclass(base.preprocess, overrides.get("preprocess", {})),
         characters=_merge_dataclass(base.characters, overrides.get("characters", {})),
+        source_path=overrides.get("source_path", base.source_path),
+        is_text=overrides.get("is_text", base.is_text),
+        output_path=overrides.get("output_path", base.output_path),
     )
 
 

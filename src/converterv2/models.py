@@ -23,6 +23,20 @@ class PipelineType(str, Enum):
     PIPELINE_2 = "extractor"
 
 
+class LineType(str, Enum):
+    NARRATION = "narration"
+    DIALOGUE = "dialogue"
+    MONOLOGUE = "monologue"
+
+
+class TimeOfDay(str, Enum):
+    MORNING = "morning"
+    DAY = "day"
+    AFTERNOON = "afternoon"
+    SUNSET = "sunset"
+    NIGHT = "night"
+
+
 # --------------------------------------------------------------------------- #
 # Stage 0: Preprocess Models
 # --------------------------------------------------------------------------- #
