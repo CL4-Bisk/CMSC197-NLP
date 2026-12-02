@@ -1,10 +1,80 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "novel2vn"
+version = "0.2.0"
+description = "Pipeline 1 v2: Web Novel → VN Script Converter"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.7",
+    "pyyaml>=6.0",
+    "trafilatura>=2.4",
+    "charset-normalizer>=3.5",
+    "rapidfuzz>=3.8",
+    "spacy>=3.7",
+    "sentence-transformers>=3.0",
+    "numpy>=1.24",
+]
+
+[project.optional-dependencies]
+ml = [
+    "transformers>=4.40",
+    "torch>=2.2",
+    "fastcoref>=2.1",
+]
+emotions = [
+    "nrclex>=4.1",
+    "nltk>=3.8",
+]
+export = [
+    "jinja2>=3.1",
+]
+sentence-splitter = [
+    "pysbd>=0.3",
+]
+all = [
+    "transformers>=4.40",
+    "torch>=2.2",
+    "fastcoref>=2.1",
+    "nrclex>=4.1",
+    "nltk>=3.8",
+    "jinja2>=3.1",
+    "pysbd>=0.3",
+]
+
+[project.urls]
+Homepage = "https://github.com/your-repo/novel2vn"
+Repository = "https://github.com/your-repo/novel2vn"
+Issues = "https://github.com/your-repo/novel2vn/issues"
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
 markers = [
     "slow: marks tests as slow (requires spaCy models and/or sentence-transformers)",
 ]
-# Exclude slow tests by default (they load heavy ML models)
-# Run with: pytest -m slow  (to run slow tests only)
-# Or: pytest -k "not slow"  (to run fast tests only)
 addopts = "-m 'not slow' -p no:xdist"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+select = ["E", "F", "I", "W", "UP", "B", "C4"]
+ignore = ["E501", "B008"]
+exclude = [".venv", "__pycache__", "build", "dist"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+skip-magic-trailing-comma = false
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_ignores = true
+disallow_untyped_defs = true
+strict_optional = true
+no_implicit_reexport = true

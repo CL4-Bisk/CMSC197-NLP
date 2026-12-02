@@ -1,0 +1,202 @@
+# Pipeline 1 v2 Progress Summary
+
+**Date:** 2026-12-02  
+**Branch:** pipeline-1  
+**Status:** Stages 0-3 Complete (135 tests passing)
+
+---
+
+## Overview
+
+Pipeline 1 v2 is a complete rewrite of the Web Novel → VNScript converter with a modular, stage-based architecture. Each stage produces a well-defined corpus with explicit data structures, enabling debugging, scoring, and incremental development.
+
+---
+
+## Completed Stages
+
+| Stage | Module | Corpus | Tests | Status |
+|-------|--------|--------|-------|--------|
+| **c0_preprocess** | `src/converterv2/c0_preprocess.py` | Corpus A (Chapter + Paragraph) | 67 | ✅ |
+| **c1_inventory** | `src/converterv2/c1_inventory.py` | CharacterInventory | 15 integration | ✅ |
+| **c2_beats** | `src/converterv2/c2_beats.py` | Corpus B (RawLine) | 32 | ✅ |
+| **c3_cues** | `src/converterv2/c3_cues.py` | Corpus C (CuedLine) | 25 | ✅ |
+
+**Total: 135 tests passing**
+
+---
+
+## Pipeline Architecture
+
+```
+Raw Input (txt/html/epub/folder)
+         │
+         ▼
+c0_preprocess: Corpus A
+  • Load & clean (txt/html/epub/folder)
+  • Chapter split + scene breaks
+  • Drop log (noise, promos, scene breaks)
+  Output: PreprocessResult (Chapters + Paragraphs)
+         │
+         ▼
+c1_inventory: CharacterInventory
+  Pass 1: NER + POS on ORIGINAL text
+  Pass 2: Affix expansion (titles/suffixes)
+  Pass 3: Clustering + canonicalization
+  Pass 3b: Surname aliases (Western only)
+  Output: CharacterInventory
+         │
+         ▼
+c2_beats: Corpus B (RawLine)
+  • Quote boundary detection
+  • Sentence splitting (spaCy/pySBD)
+  • Attribution tag grouping (group_id, tag_of)
+  • Scare quote detection (scoring)
+  • Italic boundary splitting
+  • NO box capping (deferred to Stage 8)
+  Output: list[RawLine]
+         │
+         ▼
+c3_cues: Corpus C (CuedLine)
+  • Mention linking (weighted registry lookup)
+  • Location cues (rules + embedding fallback)
+  • Time cues (phrase matching)
+  • POV tracking (explicit + inherited)
+  • Inheritance + scene break reset
+  Output: list[CuedLine]
+```
+
+---
+
+## Key Technical Achievements
+
+### 1. Character Alias Merging (Fixed Emilia-tan/Emilia)
+- **Problem:** NER detected "Emilia", "Emilia-tan", "Emilia-tan's", "'s Emilia-tan's" as separate entities
+- **Solution:** Internal normalization during alias matching:
+  - `_normalize_for_matching`: strips `'s`, `’s`, nickname suffixes (`-tan`, `-kun`)
+  - `_strip_titles`: handles leading possessives (`'s Emilia-tan's` → `Emilia-tan's`)
+  - `_strip_nickname_suffixes`: handles `Emilia-tan's` → `Emilia`
+- **Canonical scoring:** prefers clean forms: `Emilia` > `Emilia-tan` > `Emilia-tan's`
+- **Result:** All 34 mentions correctly merge to canonical "Emilia"
+
+### 2. Three-Pass Character Inventory
+- **Pass 1:** spaCy NER (PERSON) + POS (PROPN) on original text
+- **Pass 2:** Affix expansion (±50 chars: titles, honorifics, JP/KR suffixes, compounds)
+- **Pass 3:** Clustering via affix decomposition → convention-aware fuzzy fallback
+- **Pass 3b:** Western surname aliases only (e.g., "Wheeler" → "Marion Wheeler" if unique)
+
+### 3. Name Convention Awareness
+- **Western (Given Surname):** "Jim Falcon" + "Jim" → merge
+- **Chinese (Surname Given):** "Lin" + "Lin Feng" → NO merge (ambiguity preserved for Stage 4)
+
+### 4. Stage 2: Quote-Aware Line Splitting
+- Quote-first splitting → sentence split within regions
+- Attribution tag detection (pre/post/internal) with false positive filters
+- `group_id` + `tag_of` linking quotes to attribution tags
+- Scare quote detection (scoring: single word, no tag, "so-called", etc.)
+- Italic boundary splitting (`*thought*`)
+
+### 5. Stage 3: Cue Annotation
+- Mention linking via weighted registry lookup (quoted=10, italic=8, narration=3)
+- Location cues: rule-based keywords → embedding fallback (30+ settings)
+- Time cues: phrase matching (5 TimeOfDay categories)
+- POV tracking from italic/monologue lines
+- Inheritance + hard reset at scene breaks
+
+---
+
+## Configuration
+
+All stages configured via `configs/pipeline1.yaml`:
+
+```yaml
+preprocess:
+  single_newline_paragraphs: false
+  drop_noise: true
+
+characters:
+  ner_model: "spacy_sm"
+  coref_model: "fastcoref"
+  fuzzy_threshold: 85
+  min_mentions_for_character: 2
+
+beats:
+  sentence_splitter: "spacy"
+  scare_quote_threshold: 4
+
+cues:
+  mention_linking:
+    min_match_score: 3
+    context_weights:
+      quoted_dialogue: 10
+      italic_thought: 8
+      narration: 3
+  setting:
+    method: "hybrid"
+    embedding_threshold: 0.65
+```
+
+---
+
+## Data Files Tested
+
+| Source | Type | Chapters | Lines | Characters | Dialogue | Mentions |
+|--------|------|----------|-------|------------|----------|----------|
+| Re:Zero | txt | 1 | 384 | 6 | 5 | 131 |
+| Antimemetics | HTML folder | 10 | 3,112 | 13 | 1,297 | 519 |
+| Flower Bloom | HTML | 1 | 806 | 2 | 397 | 23 |
+
+---
+
+## Files Created/Modified
+
+### Source Code
+- `src/converterv2/config.py` — All stage configs (frozen dataclasses)
+- `src/converterv2/models.py` — Corpus A/B/C/D/E data classes
+- `src/converterv2/c0_preprocess.py` — Stage 0
+- `src/converterv2/c0b_clean_names.py` — Stage 0.5 (created, not used in pipeline)
+- `src/converterv2/c1_inventory.py` — Stage 1
+- `src/converterv2/c2_beats.py` — Stage 2
+- `src/converterv2/c3_cues.py` — Stage 3
+- `src/converterv2/attribution_verbs.py` — Shared verb lists
+
+### Tests
+- `tests/convert_v2/test_0_preprocess.py` (67 tests)
+- `tests/convert_v2/test_1_inventory.py` (15 integration)
+- `tests/convert_v2/test_2_beats.py` (32 tests)
+- `tests/convert_v2/test_3_cues.py` (25 tests)
+
+### Documentation
+- `docs_v2/PIPELINE_OVERVIEW.md` — Complete pipeline overview
+- `docs_v2/STAGE_0_PREPROCESS.md` — Stage 0 details
+- `docs_v2/STAGE_1_INVENTORY.md` — Stage 1 details (fixed: NER on original text)
+- `docs_v2/STAGE_2_BEATS.md` — Stage 2 details
+- `docs_v2/STAGE_3_CUES.md` — Stage 3 details
+
+---
+
+## Next Stages (Planned)
+
+| Stage | Purpose | Key Challenge |
+|-------|---------|---------------|
+| **c4_attribution** | Speaker assignment | Grammatical subject parsing + LLM fallback |
+| **c5_dialoguing** | Speech normalization | Reported→direct conversion |
+| **c6_emotions** | Emotion tagging | Transformer + NRC hybrid |
+| **c7_segmenter** | Scenario/event bounds | Cue-based hard bounds + embeddings |
+| **c8_export** | VNScript assembly | Validation + snapshots + Ren'Py |
+
+---
+
+## Running Tests
+
+```bash
+# All v2 tests
+PYTHONPATH=. pytest tests/convert_v2/ -v
+
+# Individual stages
+PYTHONPATH=. pytest tests/convert_v2/test_0_preprocess.py -v
+PYTHONPATH=. pytest tests/convert_v2/test_1_inventory.py -v
+PYTHONPATH=. pytest tests/convert_v2/test_2_beats.py -v
+PYTHONPATH=. pytest tests/convert_v2/test_3_cues.py -v
+```
+
+---

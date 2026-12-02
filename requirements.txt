@@ -1,25 +1,27 @@
-# Pipeline 1: Web Novel → VN Script (Converter)
+# Pipeline 1 v2: Web Novel → VN Script (Converter)
 # Core
 pydantic>=2.7
 pyyaml>=6.0
 trafilatura>=2.4
 charset-normalizer>=3.5
 rapidfuzz>=3.8
-jinja2>=3.1
 
 # NLP
 spacy>=3.7
 sentence-transformers>=3.0
-nrclex>=4.1
-nltk>=3.8
+numpy>=1.24
 
-# Optional ML (comment out if no GPU/low memory)
+# Optional ML (uncomment if needed)
 # transformers>=4.40
 # torch>=2.2
 # fastcoref>=2.1
-# flair>=0.13
-# captum>=0.7
 
-# Pipeline 2: VN Extractor (optional)
+# Future stages (commented out until implemented)
+# jinja2>=3.1          # Stage 8: Ren'Py export
+# nrclex>=4.1          # Stage 6: Emotion tagging (NRC lexicon)
+# nltk>=3.8            # Stage 6: Emotion tagging
+# pysbd>=0.3           # Stage 2: Alternative sentence splitter
+
+# Pipeline 2: VN Extractor (separate)
 # unrpa>=0.2
 # unrpyc (external, not on PyPI)

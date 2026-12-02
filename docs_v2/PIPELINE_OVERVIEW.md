@@ -192,6 +192,18 @@ CharacterInventory
   ├── narrator_id: str | None
   ├── registry: dict[alias_lower, Character]
   └── mention_index: list[Mention]    # sorted by chapter/para/offset
+       │
+       ▼
+Corpus B (RawLine list from c2_beats)
+  ├── quoted, italic, scare_quote flags
+  ├── group_id + tag_of (quote-attribution groups)
+  └── char offsets preserved
+       │
+       ▼
+Corpus C (CuedLine list from c3_cues)
+  ├── mentions → CharacterInventory.registry
+  ├── loc_cue / time_cue + inheritance
+  └── pov_character tracking
 ```
 
 ---
