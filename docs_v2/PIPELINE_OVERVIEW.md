@@ -13,7 +13,7 @@ Raw Input (txt/html/epub/folder)
          │
          ▼
 ┌──────────────────────────────────────┐
-│ c0_preprocess: Corpus A              │
+│ c0_preprocess: Corpus A              │  ✅ COMPLETE
 │ • Load & clean                       │
 │ • Chapter split + scene breaks       │
 │ • Drop log                           │
@@ -22,8 +22,8 @@ Raw Input (txt/html/epub/folder)
          │
          ▼
 ┌──────────────────────────────────────┐
-│ c1_inventory: Character Inventory    │
-│ Pass 1: NER + POS candidates         │
+│ c1_inventory: Character Inventory    │  ✅ COMPLETE
+│ Pass 1: NER + POS on original text   │
 │ Pass 2: Affix expansion (context)    │
 │ Pass 3: Clustering + canonicalization│
 │ Pass 3b: Surname aliases (Western)   │
@@ -32,18 +32,23 @@ Raw Input (txt/html/epub/folder)
          │
          ▼
 ┌──────────────────────────────────────┐
-│ c2_beats: Line Splitting (Corpus B)  │  ← NEXT
-│ • Paragraph + quote + sentence split │
-│ • Box limit capping                  │
-│ • Quote + attribution grouping       │
-│ • Scare quote detection              │
+│ c2_beats: Line Splitting (Corpus B)  │  ✅ COMPLETE
+│ • Quote boundary detection           │
+│ • Sentence splitting (spaCy/pySBD)   │
+│ • Attribution tag grouping (group_id, tag_of) │
+│ • Scare quote detection (scoring)    │
+│ • Italic boundary splitting          │
+│ • NO box capping (deferred to Stage 8)│
 └──────────────────────────────────────┘
          │
          ▼
 ┌──────────────────────────────────────┐
-│ c3_cues: Cue Annotation              │  ← NEXT
-│ • Mention linking                    │
-│ • Location/time cues + inheritance   │
+│ c3_cues: Cue Annotation (Corpus C)   │  ✅ COMPLETE
+│ • Mention linking (weighted registry)│
+│ • Location cues (rules + embedding)  │
+│ • Time cues (phrase matching)        │
+│ • POV tracking (explicit + inherited)│
+│ • Inheritance + scene break reset    │
 └──────────────────────────────────────┘
          │
          ▼
@@ -109,6 +114,10 @@ Raw Input (txt/html/epub/folder)
 |-------|--------|-------|--------|
 | **c0_preprocess** | `src/converterv2/c0_preprocess.py` | 67 | ✅ |
 | **c1_inventory** | `src/converterv2/c1_inventory.py` | 15 integration | ✅ |
+| **c2_beats** | `src/converterv2/c2_beats.py` | 32 | ✅ |
+| **c3_cues** | `src/converterv2/c3_cues.py` | 25 | ✅ |
+
+> **Note:** `c0b_clean_names` module exists (`src/converterv2/c0b_clean_names.py`) but is **not used in the pipeline**. NER runs on original text for accuracy; cleaning logic is applied internally during alias normalization only.
 
 ---
 
@@ -131,6 +140,43 @@ characters:
   role_patterns: [...]
   narrator_detection: true
   narrator_min_consistency: 0.8
+
+beats:
+  sentence_splitter: "spacy"        # "spacy" | "pysbd"
+  quote_pairs:                      # Quote styles to detect
+    "“": "”"
+    '"': '"'
+    "«": "»"
+  custom_attribution_verbs: []      # Additional verbs beyond defaults
+  max_attribution_distance: 200     # Max chars from quote to tag
+  scare_quote_threshold: 4          # Score threshold for scare quotes
+  scare_quote_max_tag_distance: 200 # Max distance to tag for scoring
+
+cues:
+  mention_linking:
+    min_match_score: 3
+    context_weights:
+      quoted_dialogue: 10
+      italic_thought: 8
+      narration: 3
+      scare_quote: -5
+      near_attribution_tag: 5
+
+  setting:
+    method: "hybrid"                # "rules" | "embedding" | "hybrid"
+    embedding_threshold: 0.65
+    keyword_dict_path: "auto"
+    inherit: true
+    reset_on_scene_break: true
+
+  time:
+    method: "rules"                 # "rules" | "dateparser"
+    inherit: true
+    reset_on_scene_break: true
+
+  pov:
+    track_explicit: true
+    track_dialogue_speaker: true
 ```
 
 ---
@@ -154,8 +200,6 @@ CharacterInventory
 
 | Stage | Purpose | Key Challenge |
 |-------|---------|---------------|
-| **c2_beats** | Corpus B line splitting | Quote+attribution grouping, box limits |
-| **c3_cues** | Location/time cues | Inheritance across lines |
 | **c4_attribution** | Speaker assignment | Grammatical subject parsing + LLM fallback |
 | **c5_dialoguing** | Speech normalization | Reported→direct conversion |
 | **c6_emotions** | Emotion tagging | Transformer + NRC hybrid |
@@ -170,7 +214,9 @@ CharacterInventory
 |-------|----------------|
 | c0_preprocess | `trafilatura`, `charset_normalizer`, `zipfile`, `xml.etree`, `re` |
 | c1_inventory | `spacy` (NER/POS), `rapidfuzz`, `fastcoref` (optional), `re` |
-| c2+ (planned) | `pysbd`/`spacy` (sentences), `sentence-transformers`, `transformers` (emotions) |
+| c2_beats | `spacy` (sentencizer) / `pysbd` (optional), `rapidfuzz` |
+| c3_cues | `sentence-transformers` (embedding fallback), `numpy` |
+| c4+ (planned) | `transformers` (emotions) |
 
 ---
 
@@ -180,6 +226,8 @@ CharacterInventory
 # Unit tests (fast)
 PYTHONPATH=. pytest tests/convert_v2/test_0_preprocess.py -v
 PYTHONPATH=. pytest tests/convert_v2/test_1_inventory.py -v
+PYTHONPATH=. pytest tests/convert_v2/test_2_beats.py -v
+PYTHONPATH=. pytest tests/convert_v2/test_3_cues.py -v
 
 # Integration tests (require spaCy models)
 PYTHONPATH=. pytest tests/convert_v2/ -v -m slow
@@ -187,4 +235,4 @@ PYTHONPATH=. pytest tests/convert_v2/ -v -m slow
 
 ---
 
-*See `docs_v2/STAGE_0_PREPROCESS.md` and `docs_v2/STAGE_1_INVENTORY.md` for detailed per-stage documentation.*
+*See `docs_v2/STAGE_0_PREPROCESS.md`, `docs_v2/STAGE_1_INVENTORY.md`, `docs_v2/STAGE_2_BEATS.md`, and `docs_v2/STAGE_3_CUES.md` for detailed per-stage documentation.*

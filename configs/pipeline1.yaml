@@ -65,6 +65,43 @@ characters:
   attribution_window: 3
   use_alternation: true
 
+beats:
+  sentence_splitter: "spacy"        # "spacy" | "pysbd"
+  quote_pairs:                      # Quote styles to detect
+    "“": "”"
+    '"': '"'
+    "«": "»"
+  custom_attribution_verbs: []      # Additional verbs beyond defaults
+  max_attribution_distance: 200     # Max chars from quote to tag
+  scare_quote_threshold: 4          # Score threshold for scare quotes
+  scare_quote_max_tag_distance: 200 # Max distance to tag for scoring
+
+cues:
+  mention_linking:
+    min_match_score: 3
+    context_weights:
+      quoted_dialogue: 10
+      italic_thought: 8
+      narration: 3
+      scare_quote: -5
+      near_attribution_tag: 5
+
+  setting:
+    method: "hybrid"                # "rules" | "embedding" | "hybrid"
+    embedding_threshold: 0.65       # Cosine similarity threshold
+    keyword_dict_path: "auto"       # "auto" = built-in, or path to YAML
+    inherit: true                   # Inherit setting across lines
+    reset_on_scene_break: true      # Hard reset at scene breaks
+
+  time:
+    method: "rules"                 # "rules" | "dateparser"
+    inherit: true                   # Inherit time across lines
+    reset_on_scene_break: true      # Hard reset at scene breaks
+
+  pov:
+    track_explicit: true            # From italic/monologue lines
+    track_dialogue_speaker: true    # From Stage 4 attribution
+
 emotions:
   model: "nrc"                # "nrc" | "distilroberta" | "go_emotions"
   return_spans: true

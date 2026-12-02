@@ -1,0 +1,356 @@
+# Stage 3: Cue Annotation (c3_cues)
+
+**Module:** `src/converterv2/c3_cues.py`  
+**Config:** `CuesConfig`  
+**Input:** `list[RawLine]` (Corpus B) + `CharacterInventory`  
+**Output:** `list[CuedLine]` (Corpus C)
+
+---
+
+## Purpose
+
+Enrich Corpus B lines with:
+1. **Mention linking** — Link text spans to `CharacterInventory` characters
+2. **Location cues** — Detect setting with inheritance across lines
+3. **Time cues** — Detect time of day with inheritance
+4. **POV tracking** — Explicit POV from italic/monologue lines
+
+---
+
+## Pipeline Architecture
+
+```
+Corpus B (RawLine) + CharacterInventory
+         │
+         ▼
+┌──────────────────────────────────────┐
+│ For each RawLine:                    │
+│ 1. Mention Linking                   │
+│    - Weighted registry lookup        │
+│    - Context-aware scoring           │
+│    - Overlap resolution              │
+│ 2. Location Cue                      │
+│    - Rule-based keyword match        │
+│    - Embedding fallback              │
+│    - Inheritance + scene break reset │
+│ 3. Time Cue                          │
+│    - Rule-based phrase match         │
+│    - Inheritance + scene break reset │
+│ 4. POV Detection                     │
+│    - Explicit from italic lines      │
+│    - Inherited from narration focus  │
+└──────────────────────────────────────┘
+         │
+         ▼
+list[CuedLine]  ← Corpus C
+```
+
+---
+
+## 1. Mention Linking (`_find_mention_candidates`)
+
+**Input:** RawLine text + `CharacterInventory.registry` (alias → Character)
+
+**Algorithm:**
+```
+For each alias in registry:
+  Find all word-boundary occurrences in line.text
+  Score = base_weight(context) + tag_bonus
+  Keep if score ≥ min_match_score
+Resolve overlapping matches (keep highest score)
+```
+
+**Context Weights (from config):**
+
+| Context | Default Weight | Rationale |
+|---------|----------------|-----------|
+| `quoted_dialogue` | 10 | Speaker names in dialogue tags |
+| `italic_thought` | 8 | Thinker names in monologue |
+| `narration` | 0 (default) / 3 (YAML) | General narration mentions |
+| `scare_quote` | -5 | Suppress false positives |
+| `near_attribution_tag` | +5 | Bonus if near `he said` etc. |
+
+**Overlap Resolution:**
+- Sort by (start_offset, -score)
+- Keep first, skip any that overlap with kept
+
+**Output:** `Mention` objects with `resolved_to = character.id`
+
+---
+
+## 2. Location Cue Detection
+
+### 2.1 Rule-Based (`_detect_setting_rules`)
+
+**Keyword Dictionary** (`SETTING_KEYWORDS`):
+```python
+{
+    "sect courtyard": ["sect", "courtyard", "plaza", "training ground"],
+    "alchemy lab": ["alchemy", "pill", "cauldron", "furnace", "elixir"],
+    "forest at night": ["forest at night", "dark woods", "moonlit forest"],
+    "forest day": ["forest day", "sunlit forest", "daytime woods"],
+    # ... 30+ settings
+}
+```
+
+**Algorithm:**
+- Lowercase line text
+- Find all matching keywords
+- Return setting with longest matching keyword (most specific)
+
+### 2.2 Embedding Fallback (`_detect_setting_embedding`)
+
+**When:** Rule-based returns None AND `method` in ("embedding", "hybrid")
+
+**Algorithm:**
+- Encode line text with `all-MiniLM-L6-v2`
+- Cosine similarity to pre-computed setting embeddings
+- Return best if similarity ≥ `embedding_threshold` (default 0.65)
+
+### 2.3 Inheritance
+
+```python
+if loc_cue is None and config.setting.inherit:
+    loc_cue = current_setting
+    loc_inherited = True
+elif loc_cue is not None:
+    current_setting = loc_cue
+    loc_inherited = False
+```
+
+### 2.4 Scene Break Reset
+
+```python
+if raw_line.scene_break_before:
+    current_setting = None
+    current_time = None
+    current_pov = None
+```
+
+---
+
+## 3. Time Cue Detection (`_detect_time_rules`)
+
+**Phrase Dictionary** (`TIME_PHRASES`):
+```python
+{
+    TimeOfDay.MORNING: ["dawn", "sunrise", "early morning", "break of day", ...],
+    TimeOfDay.DAY: ["midday", "noon", "broad daylight", "high sun", ...],
+    TimeOfDay.AFTERNOON: ["afternoon", "late afternoon", "mid-afternoon", ...],
+    TimeOfDay.SUNSET: ["sunset", "dusk", "twilight", "golden hour", ...],
+    TimeOfDay.NIGHT: ["night", "midnight", "darkness", "moonlight", ...],
+}
+```
+
+**Algorithm:**
+- Sort all phrases by length descending
+- First match wins (longer phrases = more specific)
+- Inheritance + scene break reset same as location
+
+---
+
+## 4. POV Tracking
+
+**Explicit POV (from italic/monologue):**
+```python
+if raw_line.italic:
+    if mentions:
+        pov_character = mentions[0].resolved_to  # Explicit mention in thought
+        current_pov = pov_character
+    else:
+        pov_character = current_pov  # Inherit from narration focus
+```
+
+**Narration Focus Tracking:**
+```python
+if mentions and not raw_line.italic:
+    current_pov = mentions[0].resolved_to  # Update from narration
+```
+
+**Scene Break Reset:** `current_pov = None`
+
+---
+
+## Configuration (`CuesConfig`)
+
+```python
+@dataclass(frozen=True)
+class CuesConfig:
+    mention_linking: MentionLinkingConfig = field(default_factory=MentionLinkingConfig)
+    setting: SettingConfig = field(default_factory=SettingConfig)
+    time: TimeConfig = field(default_factory=TimeConfig)
+    pov: POVConfig = field(default_factory=POVConfig)
+
+@dataclass(frozen=True)
+class MentionLinkingConfig:
+    min_match_score: int = 8
+    context_weights: ContextWeights = field(default_factory=ContextWeights)
+
+@dataclass(frozen=True)
+class ContextWeights:
+    quoted_dialogue: int = 10
+    italic_thought: int = 8
+    narration: int = 0
+    scare_quote: int = -5
+    near_attribution_tag: int = 5
+
+@dataclass(frozen=True)
+class SettingConfig:
+    method: Literal["rules", "embedding", "hybrid"] = "hybrid"
+    embedding_threshold: float = 0.65
+    keyword_dict_path: str = "auto"
+    inherit: bool = True
+    reset_on_scene_break: bool = True
+
+@dataclass(frozen=True)
+class TimeConfig:
+    method: Literal["rules", "dateparser"] = "rules"
+    inherit: bool = True
+    reset_on_scene_break: bool = True
+
+@dataclass(frozen=True)
+class POVConfig:
+    track_explicit: bool = True
+    track_dialogue_speaker: bool = True
+```
+
+---
+
+## YAML Configuration (`pipeline1.yaml`)
+
+```yaml
+cues:
+  mention_linking:
+    min_match_score: 3
+    context_weights:
+      quoted_dialogue: 10
+      italic_thought: 8
+      narration: 3
+      scare_quote: -5
+      near_attribution_tag: 5
+
+  setting:
+    method: "hybrid"
+    embedding_threshold: 0.65
+    keyword_dict_path: "auto"
+    inherit: true
+    reset_on_scene_break: true
+
+  time:
+    method: "rules"
+    inherit: true
+    reset_on_scene_break: true
+
+  pov:
+    track_explicit: true
+    track_dialogue_speaker: true
+```
+
+---
+
+## Output: `CuedLine` (from `models.py`)
+
+```python
+@dataclass
+class CuedLine:
+    raw_line: RawLine
+    mentions: list[Mention] = field(default_factory=list)
+    loc_cue: Optional[str] = None          # e.g., "sect courtyard"
+    time_cue: Optional[TimeOfDay] = None   # e.g., TimeOfDay.MORNING
+    time_inherited: bool = False
+    loc_inherited: bool = False
+    pov_character: Optional[str] = None    # Character ID
+```
+
+---
+
+## API
+
+```python
+from src.converterv2.c0_preprocess import preprocess
+from src.converterv2.c1_inventory import build_inventory, CharacterConfig
+from src.converterv2.c2_beats import split_beats
+from src.converterv2.c3_cues import annotate_cues, CuesConfig
+from src.converterv2.config import load_config
+
+# Full pipeline
+prep = preprocess("novel.txt")
+inv = build_inventory(prep, CharacterConfig())
+beats = split_beats(prep)
+cfg = load_config("configs/pipeline1.yaml")
+cues = annotate_cues(beats, inv, cfg.cues)
+
+# Access
+for cl in cues:
+    if cl.mentions:
+        print(f"Mentions: {[f'{m.text}→{m.resolved_to}' for m in cl.mentions]}")
+    if cl.loc_cue:
+        print(f"Location: {cl.loc_cue} (inherited={cl.loc_inherited})")
+    if cl.time_cue:
+        print(f"Time: {cl.time_cue.value} (inherited={cl.time_inherited})")
+    if cl.pov_character:
+        print(f"POV: {cl.pov_character}")
+```
+
+---
+
+## Example Output
+
+```
+Line 0: "Lin Feng stood in the sect courtyard."
+  mentions: [lin feng → char_8322d805]
+  loc_cue: "sect courtyard" (inherited=False)
+  time_cue: None (inherited=True)
+
+Line 4: "*The morning light glinted on his blade,* he thought."
+  mentions: []
+  loc_cue: "sect courtyard" (inherited=True)
+  time_cue: TimeOfDay.MORNING (inherited=False)
+  pov_character: "char_8322d805"
+
+Line 8: "The forest at night was dangerous."
+  mentions: []
+  loc_cue: "forest at night" (inherited=False)
+  time_cue: TimeOfDay.NIGHT (inherited=False)
+  pov_character: None
+```
+
+---
+
+## Dependencies
+
+| Library | Purpose |
+|---------|---------|
+| `sentence-transformers` | Embedding fallback for setting detection |
+| `numpy` | Cosine similarity computation |
+| `rapidfuzz` | Not directly used (in transitive deps) |
+
+---
+
+## Testing
+
+```bash
+# Unit tests
+PYTHONPATH=. pytest tests/convert_v2/test_3_cues.py -v
+
+# All v2 tests
+PYTHONPATH=. pytest tests/convert_v2/ -v
+```
+
+**Key test categories:**
+- Setting detection: rule-based keywords, embedding fallback
+- Time detection: phrase matching (longest-first)
+- Mention linking: context weights, overlap resolution
+- Inheritance: location/time across lines, scene break reset
+- POV tracking: explicit from italic, inherited from narration
+- Scene break reset: hard reset of all cues
+
+---
+
+## Next Stage Input
+
+`list[CuedLine]` feeds **Stage 4 (c4_attribution)**:
+- `mentions` → character candidates for speaker attribution
+- `loc_cue` / `time_cue` → context for attribution confidence
+- `pov_character` → prior for coreference resolution
+- `raw_line.group_id` / `tag_of` → attribution tag linking
