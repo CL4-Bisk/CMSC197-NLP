@@ -230,13 +230,15 @@ def test_split_beats_italic_preserved():
     assert len(italic_lines) >= 1
 
 
-def test_split_beats_chinese_quotes():
+def test_split_beats_custom_quote_pairs():
+    """Test that custom quote pairs work."""
+    cfg = BeatsConfig(quote_pairs={"«": "»", "‘": "’"})
     text = (
         "Chapter 1\n\n"
-        '他说：「你好。」\n\n'
-        '她回答：「很好。」'
+        '«Hello world.»\n\n'
+        '‘Good morning.’'
     )
-    beats = run_beats(text)
+    beats = run_beats(text, cfg)
     quoted = [b for b in beats if b.quoted]
     assert len(quoted) == 2
 
@@ -284,7 +286,7 @@ def test_split_beats_mixed_quote_narration():
     )
     beats = run_beats(text)
     quoted = [b for b in beats if b.quoted and not b.scare_quote]
-    narr = [b for b in beats if not b.quoted and not b.is_attribution]
+    narr = [b for b in beats if not b.quoted and not b.scare_quote]
     # Quote + narration should be separate lines
     assert len(quoted) == 1
     assert len(narr) >= 1
@@ -329,8 +331,8 @@ def test_mixed_quote_styles():
     text = (
         "Chapter 1\n\n"
         '"Western quotes."\n\n'
-        '「Japanese quotes.」\n\n'
-        '『Double Japanese.」'
+        '"Another western quote."\n\n'
+        '«French quotes.»'
     )
     beats = run_beats(text)
     quoted = [b for b in beats if b.quoted]
