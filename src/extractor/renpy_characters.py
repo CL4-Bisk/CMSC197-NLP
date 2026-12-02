@@ -157,6 +157,7 @@ class RenPyCharacterRegistry:
     """Collect declared characters and resolve Ren'Py speaker and image tags."""
     entries: list[CharacterEntry] = field(default_factory=list)
     by_variable: dict[str, CharacterInfo] = field(default_factory=dict)
+    by_name: dict[str, CharacterInfo] = field(default_factory=dict)
     by_tag: dict[str, CharacterInfo] = field(default_factory=dict)
 
     def register_sources(
@@ -175,7 +176,6 @@ class RenPyCharacterRegistry:
                 index += definition.line_offset + 1
 
         unresolved_names = []
-        characters_by_name: dict[str, CharacterInfo] = {}
         for source_name, line_number, definition in definitions:
             if definition.is_narrator:
                 if definition.variable in self.by_variable:
@@ -195,7 +195,7 @@ class RenPyCharacterRegistry:
 
             name_key = definition.name.strip() if definition.name_is_resolved else ""
             if name_key:
-                info = characters_by_name.get(name_key)
+                info = self.by_name.get(name_key)
                 if info is not None:
                     self._register_alias(
                         definition.variable,
@@ -209,7 +209,7 @@ class RenPyCharacterRegistry:
                         definition.name,
                         definition.image_tag,
                     )
-                    characters_by_name[name_key] = info
+                    self.by_name[name_key] = info
             else:
                 self.create(
                     definition.variable,
@@ -237,6 +237,7 @@ class RenPyCharacterRegistry:
         self.by_variable[variable] = info
         self.by_tag[image_tag.lower()] = info
         self.by_tag[variable.lower()] = info
+        self.by_name.setdefault(name.strip(), info)
         for alias in (variable, image_tag, name):
             if alias not in info.entry.aliases:
                 info.entry.aliases.append(alias)

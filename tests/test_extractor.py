@@ -140,6 +140,55 @@ def test_extend_continues_the_previous_say_line():
     assert lines[0].source_ref.line == 4
 
 
+def test_extend_preserves_the_original_text_boundary_spacing():
+    source = '''define e = Character("Eileen")
+label start:
+    e "Hello"
+    extend ", Barney."
+    e "Hello "
+    extend "again."
+'''
+
+    script = parse_renpy_text(source)
+    lines = script.events[0].scenarios[0].lines
+
+    assert [line.text for line in lines] == ["Hello, Barney.", "Hello again."]
+
+
+def test_quoted_character_name_say_statement_resolves_known_speaker():
+    source = '''define e = Character("Eileen")
+label start:
+    "The room was quiet." with vpunch
+    "Eileen" "We should go."
+'''
+
+    script = parse_renpy_text(source)
+    lines = script.events[0].scenarios[0].lines
+
+    assert [line.type for line in lines] == [
+        LineType.NARRATION,
+        LineType.DIALOGUE,
+    ]
+    assert lines[0].text == "The room was quiet."
+    assert lines[1].text == "We should go."
+    assert lines[1].speaker == script.characters[0].id
+
+
+def test_quoted_unknown_speaker_is_dialogue_with_warning():
+    source = '''label start:
+    "Barney" "I am here."
+'''
+
+    with pytest.warns(
+        RenPySyntaxWarning, match="speaker name 'Barney'.*parsed sources"
+    ):
+        script = parse_renpy_text(source)
+
+    line = script.events[0].scenarios[0].lines[0]
+    assert line.type == LineType.DIALOGUE
+    assert line.speaker is None
+
+
 def test_extend_without_a_previous_say_line_warns_and_is_skipped():
     source = '''
         label start:

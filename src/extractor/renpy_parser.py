@@ -100,6 +100,7 @@ class _Parser:
     visible_emotions: dict[str, str] = field(default_factory=dict)
     menu_indents: list[int] = field(default_factory=list)
     branch_emotion_states: list[_BranchEmotionState] = field(default_factory=list)
+    last_say_trailing_space: bool = False
 
     def register_characters(self) -> None:
         for source_name, line_number, message in self.characters.register_sources(
@@ -213,6 +214,9 @@ class _Parser:
         text: str,
         speaker_var: Optional[str],
         say_attributes: tuple[str, ...] = (),
+        *,
+        speaker_is_name: bool = False,
+        trailing_space: bool = False,
     ) -> None:
         scenario = self._ensure_scenario(event)
         speaker_id = None
@@ -220,13 +224,22 @@ class _Parser:
         emotions: list[EmotionTag] = []
 
         if speaker_var:
-            info = self.characters.by_variable.get(speaker_var)
+            info = (
+                self.characters.by_name.get(speaker_var.strip())
+                if speaker_is_name
+                else self.characters.by_variable.get(speaker_var)
+            )
             if info is None:
                 line_type = LineType.DIALOGUE
+                unresolved_speaker = (
+                    f"speaker name '{speaker_var}'"
+                    if speaker_is_name
+                    else f"speaker variable '{speaker_var}'"
+                )
                 self._warn(
                     source_name,
                     line_number,
-                    f"speaker variable '{speaker_var}' is not declared in the "
+                    f"{unresolved_speaker} is not declared in the "
                     "parsed sources; keeping the line as dialogue without a "
                     "character ID",
                 )
@@ -257,6 +270,7 @@ class _Parser:
                 source_ref=SourceRef(file=source_name, line=line_number),
             )
         )
+        self.last_say_trailing_space = trailing_space
 
     def _extend_previous_line(
         self,
@@ -264,6 +278,8 @@ class _Parser:
         source_name: str,
         line_number: int,
         text: str,
+        leading_space: bool,
+        trailing_space: bool,
     ) -> None:
         if not event.scenarios or not event.scenarios[-1].lines:
             self._warn(
@@ -274,9 +290,12 @@ class _Parser:
             return
 
         previous_line = event.scenarios[-1].lines[-1]
-        previous_line.text = " ".join(
-            part for part in (previous_line.text, text) if part
-        )
+        if text:
+            separator = (
+                " " if self.last_say_trailing_space or leading_space else ""
+            )
+            previous_line.text = f"{previous_line.text}{separator}{text}"
+        self.last_say_trailing_space = trailing_space
 
     def _parse_source(self, source_name: str, text: str) -> None:
         lines = text.splitlines()
@@ -409,7 +428,12 @@ class _Parser:
                 event = self._ensure_event()
                 if say.is_extend:
                     self._extend_previous_line(
-                        event, source_name, index + 1, say.text
+                        event,
+                        source_name,
+                        index + 1,
+                        say.text,
+                        say.leading_space,
+                        say.trailing_space,
                     )
                 else:
                     self._append_line(
@@ -419,6 +443,8 @@ class _Parser:
                         say.text,
                         say.speaker,
                         say.attributes,
+                        speaker_is_name=say.speaker_is_name,
+                        trailing_space=say.trailing_space,
                     )
                 if say.line_offset:
                     self._warn(

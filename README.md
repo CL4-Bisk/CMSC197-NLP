@@ -92,9 +92,11 @@ python main.py --pipeline 2 path/to/script.rpy -o output/ground_truth.json
 | `define e = Character("Name", image="tag")` | `CharacterEntry` with Ren'Py variable; image tag is used internally for sprite matching |
 | `show` / `hide` character statements | Character presence and active sprite expression |
 | Character say statements (`e "Hello"`) | `ScriptLine` with speaker and `type=dialogue` |
+| Quoted speaker names (`"Eileen" "Hello"`) | Resolved by declared display name; unknown names remain dialogue without a character ID and emit a warning |
 | Say statements with an undeclared speaker variable | Kept as dialogue without a character ID; a warning is emitted |
 | Say attributes (`e happy "Hello"`, `e @ sigh "Hello"`) | Mapped emotion on the dialogue line when the attribute is in `configs/emotions.yaml` |
 | Unattributed say statements (`"Text"`, `narrator "Text"`) | `ScriptLine` with `type=narration` |
+| `extend` say statements | Appended to the previous say line while preserving spacing at the text boundary |
 | Known sprite expression tags | Emotion on that character's following dialogue while the expression is active |
 | Source file and line | `ScriptLine.source_ref` |
 

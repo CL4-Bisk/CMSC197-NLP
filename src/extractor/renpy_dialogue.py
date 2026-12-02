@@ -15,6 +15,9 @@ class SayStatement:
     line_offset: int
     attributes: tuple[str, ...] = ()
     is_extend: bool = False
+    leading_space: bool = False
+    trailing_space: bool = False
+    speaker_is_name: bool = False
 
 
 _STRING_OPEN = re.compile(r"(?i:(?:br|rb|fr|rf|r|u|b|f)?)(\"\"\"|'''|\"|')")
@@ -84,10 +87,33 @@ def parse_say_statement(
         if parsed is None:
             return None
         text, end_offset = parsed
+        following = re.match(r"\s+", body[end_offset:])
+        if following is not None:
+            speaker_text_start = end_offset + following.end()
+            if _STRING_OPEN.match(body, speaker_text_start):
+                dialogue = _string_at(source, speaker_text_start)
+                if dialogue is not None:
+                    dialogue_text, dialogue_end = dialogue
+                    return SayStatement(
+                        speaker=text,
+                        text=_normalize_say_text(dialogue_text),
+                        line_offset=source[
+                            speaker_text_start:dialogue_end
+                        ].count("\n"),
+                        leading_space=bool(
+                            dialogue_text and dialogue_text[0].isspace()
+                        ),
+                        trailing_space=bool(
+                            dialogue_text and dialogue_text[-1].isspace()
+                        ),
+                        speaker_is_name=True,
+                    )
         return SayStatement(
-            None,
-            _normalize_say_text(text),
-            source[:end_offset].count("\n"),
+            speaker=None,
+            text=_normalize_say_text(text),
+            line_offset=source[:end_offset].count("\n"),
+            leading_space=bool(text and text[0].isspace()),
+            trailing_space=bool(text and text[-1].isspace()),
         )
 
     extend_match = re.match(r"extend\b(.*)$", body)
@@ -121,4 +147,6 @@ def parse_say_statement(
         line_offset,
         attributes,
         is_extend,
+        bool(text and text[0].isspace()),
+        bool(text and text[-1].isspace()),
     )
