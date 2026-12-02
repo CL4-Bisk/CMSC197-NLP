@@ -14,6 +14,7 @@ class SayStatement:
     text: str
     line_offset: int
     attributes: tuple[str, ...] = ()
+    is_extend: bool = False
 
 
 _STRING_OPEN = re.compile(r"(?i:(?:br|rb|fr|rf|r|u|b|f)?)(\"\"\"|'''|\"|')")
@@ -21,9 +22,9 @@ _ALT_TEXT_RE = re.compile(r"\{alt\}.*?\{/alt\}", re.IGNORECASE | re.DOTALL)
 _RENPY_TEXT_TAG_RE = re.compile(r"\{(?:/?[A-Za-z][\w-]*|/|=)[^{}]*\}")
 _HTML_TAG_RE = re.compile(r"<!--.*?-->|</?[A-Za-z][^>]*>", re.DOTALL)
 _SAY_KEYWORDS = {
-    "call", "default", "define", "elif", "else", "if", "init", "jump",
-    "label", "menu", "pass", "python", "return", "scene", "show", "hide",
-    "stop", "with", "while",
+    "call", "default", "define", "elif", "else", "extend", "if", "init",
+    "jump", "label", "menu", "pass", "play", "python", "queue", "return",
+    "scene", "show", "hide", "stop", "voice", "with", "while",
 }
 
 
@@ -89,12 +90,18 @@ def parse_say_statement(
             source[:end_offset].count("\n"),
         )
 
-    speaker_match = re.match(r"([A-Za-z_]\w*)\b(.*)$", body)
-    if not speaker_match:
-        return None
-    speaker, remainder = speaker_match.groups()
-    if speaker.lower() in _SAY_KEYWORDS:
-        return None
+    extend_match = re.match(r"extend\b(.*)$", body)
+    is_extend = extend_match is not None
+    if is_extend:
+        speaker = None
+        remainder = extend_match.group(1)
+    else:
+        speaker_match = re.match(r"([A-Za-z_]\w*)\b(.*)$", body)
+        if not speaker_match:
+            return None
+        speaker, remainder = speaker_match.groups()
+        if speaker.lower() in _SAY_KEYWORDS:
+            return None
 
     string_start = _first_string_start(remainder)
     if string_start is None or "=" in remainder[:string_start]:
@@ -113,4 +120,5 @@ def parse_say_statement(
         _normalize_say_text(text),
         line_offset,
         attributes,
+        is_extend,
     )

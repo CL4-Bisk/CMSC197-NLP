@@ -107,6 +107,51 @@ label start:
     ]
 
 
+def test_audio_commands_are_not_extracted_as_story_text():
+    source = '''define e = Character("Eileen")
+label start:
+    play music "theme.ogg"
+    queue sound "footsteps.ogg"
+    voice "narrator.ogg"
+    e "Hello."
+'''
+
+    script = parse_renpy_text(source)
+    lines = script.events[0].scenarios[0].lines
+
+    assert [line.text for line in lines] == ["Hello."]
+    assert [line.type for line in lines] == [LineType.DIALOGUE]
+
+
+def test_extend_continues_the_previous_say_line():
+    source = '''
+        define e = Character("Eileen")
+        label start:
+            e "Wait."
+            extend " Keep listening."
+            '''
+
+    script = parse_renpy_text(source)
+    lines = script.events[0].scenarios[0].lines
+
+    assert len(lines) == 1
+    assert lines[0].text == "Wait. Keep listening."
+    assert lines[0].speaker == script.characters[0].id
+    assert lines[0].source_ref.line == 3
+
+
+def test_extend_without_a_previous_say_line_warns_and_is_skipped():
+    source = '''
+        label start:
+            extend "This has no preceding line."
+        '''
+
+    with pytest.warns(RenPySyntaxWarning, match="extend has no preceding"):
+        script = parse_renpy_text(source)
+
+    assert script.events[0].scenarios == []
+
+
 def test_say_attributes_allow_renpy_pause_tags_in_text():
     source = '''define lord = Character("Lord", image="lord")
 label start:

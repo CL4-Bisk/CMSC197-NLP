@@ -182,6 +182,26 @@ class _Parser:
             )
         )
 
+    def _extend_previous_line(
+        self,
+        event: PlotEvent,
+        source_name: str,
+        line_number: int,
+        text: str,
+    ) -> None:
+        if not event.scenarios or not event.scenarios[-1].lines:
+            self._warn(
+                source_name,
+                line_number,
+                "extend has no preceding extracted say line; its text was skipped",
+            )
+            return
+
+        previous_line = event.scenarios[-1].lines[-1]
+        previous_line.text = " ".join(
+            part for part in (previous_line.text, text) if part
+        )
+
     def _parse_source(self, source_name: str, text: str) -> None:
         lines = text.splitlines()
         opaque_indent: Optional[int] = None
@@ -273,14 +293,20 @@ class _Parser:
 
             say = parse_say_statement(lines, index)
             if say is not None:
-                self._append_line(
-                    self._ensure_event(),
-                    source_name,
-                    index + 1,
-                    say.text,
-                    say.speaker,
-                    say.attributes,
-                )
+                event = self._ensure_event()
+                if say.is_extend:
+                    self._extend_previous_line(
+                        event, source_name, index + 1, say.text
+                    )
+                else:
+                    self._append_line(
+                        event,
+                        source_name,
+                        index + 1,
+                        say.text,
+                        say.speaker,
+                        say.attributes,
+                    )
                 if say.line_offset:
                     self._warn(
                         source_name, index + 1,
