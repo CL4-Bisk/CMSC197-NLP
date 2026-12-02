@@ -1,30 +1,25 @@
-# Core dependencies (required for Pipeline 1)
-pydantic>=2.14
-pydantic_core>=2.50
-PyYAML>=6.0
+# Pipeline 1: Web Novel → VN Script (Converter)
+# Core
+pydantic>=2.7
+pyyaml>=6.0
 trafilatura>=2.4
-regex>=2026.11
-rapidfuzz>=3.12
-nrclex>=4.1
-spacy>=3.8
-fastcoref>=2.1
-sentence-transformers>=3.3
-numpy>=2.0
 charset-normalizer>=3.5
-python-dateutil>=4.0
-dateparser>=1.5
+rapidfuzz>=3.8
+jinja2>=3.1
 
-# Optional ML dependencies (for advanced models in classifier & emotions)
-# transformers>=4.48
-# torch>=2.5
-# accelerate>=0.34
+# NLP
+spacy>=3.7
+sentence-transformers>=3.0
+nrclex>=4.1
+nltk>=3.8
 
-# Development / testing
-pytest>=9.0
-pytest-asyncio>=0.24
-pytest-cov>=6.0
-pytest-xdist>=3.6
+# Optional ML (comment out if no GPU/low memory)
+# transformers>=4.40
+# torch>=2.2
+# fastcoref>=2.1
+# flair>=0.13
+# captum>=0.7
 
-# Type checking / linting (optional)
-# mypy>=1.13
-# ruff>=0.8
+# Pipeline 2: VN Extractor (optional)
+# unrpa>=0.2
+# unrpyc (external, not on PyPI)
