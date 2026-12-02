@@ -1,0 +1,220 @@
+# Stage 0: Preprocessing (c0_preprocess)
+
+**Module:** `src/converterv2/c0_preprocess.py`  
+**Config:** `PreprocessConfig`  
+**Input:** Raw text (file, folder, or string)  
+**Output:** `PreprocessResult(chapters: list[Chapter], drop_log: list[DropLogEntry])`
+
+---
+
+## Purpose
+
+Transform raw web novel input (`.txt`, `.html`, `.epub`, or folder of chapters) into a clean, structured corpus of chapters with paragraphs — preserving all structural signals (scene breaks, chapter headings) and logging every removal for auditability.
+
+---
+
+## Pipeline Steps
+
+```
+Raw Input (file/folder/string)
+         │
+         ▼
+┌─────────────────────┐
+│ Step 1: Load        │  load_source() → load_book() / load_raw()
+│ • txt/md: direct    │
+│ • html: trafilatura │
+│ • epub: spine order │
+│ • folder: sort + join with \f\f boundary
+└─────────────────────┘
+         │
+         ▼
+┌─────────────────────┐
+│ Step 2: Normalize   │  _normalize()
+│ • CRLF → LF         │
+│ • Unicode NFC       │
+│ • Remove invisible  │
+│ • NBSP → space      │
+│ • Collapse 3+ \n    │
+└─────────────────────┘
+         │
+         ▼
+┌─────────────────────┐
+│ Step 3: Block Split │  _blocks()
+│ • Split on \n\n     │
+│ • Single-newline mode (config) │
+│ • Heading isolation │
+└─────────────────────┘
+         │
+         ▼
+┌─────────────────────┐
+│ Step 4: Per-Block   │  clean_and_split_chapters()
+│ • Scene breaks     │  → Chapter + Paragraph
+│ • Markdown strip   │
+│ • Noise/promo drop │
+│ • Chapter detection│
+└─────────────────────┘
+```
+
+---
+
+## Key Fixes from v1
+
+| Issue | v1 Behavior | v2 Fix |
+|-------|-------------|--------|
+| **Promo false positives** | "Join our sect!" / "discord between clans" deleted | Word boundaries + CTA verb requirement + length gate |
+| **`...` as scene break** | Matched (`.` in char class) | Removed `.` from marker chars; only `***`, `---`, `###`, `~~~`, `◆◆◆`, `+++`, `===` |
+| **No drop log** | Silent discard | Every removal logged: reason, preview, matched pattern |
+| **Doc boundary** | `\f` only | `\f\f` with newline padding, logged as `doc_boundary` |
+| **Chapter/para indices** | 1-based | Maintained, tracked per chapter for drop_log |
+
+---
+
+## Configuration (`PreprocessConfig`)
+
+```python
+@dataclass(frozen=True)
+class PreprocessConfig:
+    single_newline_paragraphs: bool = False   # treat \n as paragraph break
+    drop_noise: bool = True                   # enable noise/promo removal
+    extra_noise_patterns: tuple[str, ...] = () # custom regex patterns
+    quote_pairs: dict[str, str] = {...}       # quote style pairs
+```
+
+---
+
+## Output Structures
+
+### `PreprocessResult`
+```python
+@dataclass
+class PreprocessResult:
+    chapters: list[Chapter]
+    drop_log: list[DropLogEntry]
+```
+
+### `Chapter`
+```python
+@dataclass
+class Chapter:
+    index: int                    # 1-based
+    title: str | None             # from heading, or None
+    paragraphs: list[Paragraph]
+```
+
+### `Paragraph`
+```python
+@dataclass
+class Paragraph:
+    index: int                    # 1-based within chapter
+    text: str                     # cleaned, *italic* markers preserved
+    scene_break_before: bool      # True if *** / --- preceded this paragraph
+```
+
+### `DropLogEntry`
+```python
+@dataclass
+class DropLogEntry:
+    chapter: int
+    paragraph: int                # 1-based within chapter (0 if pre-first)
+    reason: str                   # "noise_pattern" | "promo" | "inline_note" | "empty" | "scene_break" | "doc_boundary"
+    text_preview: str             # first 200 chars
+    pattern_matched: str | None   # regex pattern that triggered drop
+```
+
+---
+
+## Scene Break Detection
+
+**Matches (hard boundary):**
+- `***`, `* * *`, `---`, `###`, `~~~`, `◆◆◆`, `◇◇◇`, `+++`, `===`
+
+**Does NOT match:**
+- `...`, `…`, `. . .`, ` — ` (single ellipsis/dash)
+
+---
+
+## Promo Detection Logic
+
+```python
+_PROMO_KEYWORDS = r"patreon|ko[- ]?fi|buy ?me ?a ?coffee|novelupdates|wuxiaworld|webnovel|royal ?road|discord(?:app)?\.?com|discord\.gg|discord\.me"
+_PROMO_CTA_VERBS = r"support|join|subscribe|follow|donate|pledge|vote|rate|review"
+_PROMO_MAX_LEN = 200
+```
+
+**Short paragraph (≤200 chars):** drops if contains promo keyword as whole word  
+**Long paragraph:** drops only if contains CTA verb + promo keyword
+
+---
+
+## Chapter Heading Detection
+
+| Pattern | Example |
+|---------|---------|
+| Chapter N | `Chapter 12: The Duel`, `Ch. 12`, `CHAPTER XII` |
+| Word numbers | `Chapter Twelve` |
+| Special | `Prologue`, `Epilogue`, `Interlude`, `Afterword` |
+| Markdown | `# Chapter 7` (only first in doc) |
+
+**Not headings:** Prose sentences starting with "Chapter" that exceed 120 chars.
+
+---
+
+## Document Boundary Handling
+
+- Folder input: each file = chapter, joined with `\f\f`
+- EPUB: spine order, each HTML item = chapter, joined with `\f\f`
+- Boundary forces new chapter even without heading
+- Logged in drop_log as `doc_boundary`
+
+---
+
+## API
+
+```python
+from src.converterv2.c0_preprocess import preprocess, PreprocessConfig, PreprocessResult
+
+# From file/folder
+result: PreprocessResult = preprocess("path/to/novel")
+
+# From raw text
+result: PreprocessResult = preprocess(text, is_text=True)
+
+# Custom config
+cfg = PreprocessConfig(single_newline_paragraphs=True, drop_noise=False)
+result = preprocess("path", cfg)
+```
+
+---
+
+## Testing
+
+```bash
+# Unit tests
+PYTHONPATH=. pytest tests/convert_v2/test_0_preprocess.py -v
+
+# Key test categories:
+# - Load: txt/html/epub/folder
+# - Cleaning: noise, promo, inline notes, markdown
+# - Scene breaks: ***, ---, ###, ellipsis rejection
+# - Chapter detection: 20+ heading patterns
+# - Drop log: reasons, indices, patterns
+# - Promo: false positive rejection, true positive detection
+# - End-to-end sample
+```
+
+---
+
+## Dependencies
+
+| Library | Purpose |
+|---------|---------|
+| `trafilatura` | HTML → markdown extraction (keeps *italic*, # headings) |
+| `charset_normalizer` | Encoding detection fallback |
+| `zipfile` + `xml.etree` | EPUB parsing (spine order) |
+| `re`, `unicodedata`, `html` | Text normalization (stdlib) |
+
+---
+
+## Next Stage Input
+
+`PreprocessResult` feeds directly into **Stage 1 (c1_inventory)** which runs NER/POS on the paragraph texts to extract character candidates.
