@@ -103,6 +103,9 @@ literal names such as `Character(_("Eileen"))` are read without executing
 Ren'Py code. If a character name depends on a runtime value, the extractor uses
 the Ren'Py variable as a provisional name and emits a warning. An explicit
 `Character(None)` remains a narrator.
+Character definitions with the same resolved displayed name share one person
+entry, and their Ren'Py variables are retained as aliases. Names that cannot
+be resolved statically are not merged.
 
 The output uses the same VNScript schema as Pipeline 1, with
 `source_type: "visual_novel"` and `pipeline: "extractor"`.

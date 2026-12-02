@@ -236,6 +236,46 @@ label start:
     assert line.speaker == script.characters[0].id
 
 
+def test_character_variants_with_same_name_share_person_id():
+    source = '''define barney = Character("Barney")
+define barney_d = Character("Barney", color="#999999")
+define barney_angry = Character("Barney", image="barney_angry")
+label start:
+    barney "I said that aloud."
+    barney_d "I thought that."
+    barney_angry "I am angry."
+'''
+
+    script = parse_renpy_text(source)
+    lines = script.events[0].scenarios[0].lines
+
+    assert len(script.characters) == 1
+    character = script.characters[0]
+    assert character.name == "Barney"
+    assert character.renpy_var == "barney"
+    assert {"barney", "barney_d", "barney_angry"} <= set(character.aliases)
+    assert all(line.speaker == character.id for line in lines)
+    assert script.events[0].characters == [character.id]
+
+
+def test_different_resolved_names_remain_separate_characters():
+    source = '''define first = Character("Alex")
+define second = Character("Another Alex")
+label start:
+    first "First."
+    second "Second."
+'''
+
+    script = parse_renpy_text(source)
+    lines = script.events[0].scenarios[0].lines
+
+    assert [character.name for character in script.characters] == [
+        "Alex",
+        "Another Alex",
+    ]
+    assert lines[0].speaker != lines[1].speaker
+
+
 def test_multiline_say_strings_do_not_create_undeclared_characters():
     source = '''define e = Character("Eileen")
 label start:

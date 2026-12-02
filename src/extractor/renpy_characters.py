@@ -162,7 +162,7 @@ class RenPyCharacterRegistry:
     def register_sources(
         self, sources: list[tuple[str, str]]
     ) -> list[tuple[str, int, str]]:
-        unresolved_names = []
+        definitions = []
         for source_name, text in sources:
             lines = text.splitlines()
             index = 0
@@ -171,30 +171,75 @@ class RenPyCharacterRegistry:
                 if definition is None:
                     index += 1
                     continue
-                if definition.is_narrator:
-                    self.by_variable[definition.variable] = CharacterInfo(
-                        CharacterEntry(
-                            id=f"narrator_{definition.variable}",
-                            name=definition.name,
-                        ),
-                        True,
+                definitions.append((source_name, index + 1, definition))
+                index += definition.line_offset + 1
+
+        unresolved_names = []
+        characters_by_name: dict[str, CharacterInfo] = {}
+        for source_name, line_number, definition in definitions:
+            if definition.is_narrator:
+                if definition.variable in self.by_variable:
+                    continue
+                self.by_variable[definition.variable] = CharacterInfo(
+                    CharacterEntry(
+                        id=f"narrator_{definition.variable}",
+                        name=definition.name,
+                    ),
+                    True,
+                )
+                continue
+
+            existing = self.by_variable.get(definition.variable)
+            if existing is not None:
+                continue
+
+            name_key = definition.name.strip() if definition.name_is_resolved else ""
+            if name_key:
+                info = characters_by_name.get(name_key)
+                if info is not None:
+                    self._register_alias(
+                        definition.variable,
+                        definition.name,
+                        definition.image_tag,
+                        info,
                     )
                 else:
-                    self.create(
+                    info = self.create(
                         definition.variable,
                         definition.name,
                         definition.image_tag,
                     )
-                    if not definition.name_is_resolved:
-                        unresolved_names.append((
-                            source_name,
-                            index + 1,
-                            "could not resolve character name for Ren'Py "
-                            f"variable '{definition.variable}'; using the "
-                            "variable name",
-                        ))
-                index += definition.line_offset + 1
+                    characters_by_name[name_key] = info
+            else:
+                self.create(
+                    definition.variable,
+                    definition.name,
+                    definition.image_tag,
+                )
+                if not definition.name_is_resolved:
+                    unresolved_names.append((
+                        source_name,
+                        line_number,
+                        "could not resolve character name for Ren'Py "
+                        f"variable '{definition.variable}'; using the "
+                        "variable name",
+                    ))
         return unresolved_names
+
+    def _register_alias(
+        self,
+        variable: str,
+        name: str,
+        image_tag: Optional[str],
+        info: CharacterInfo,
+    ) -> None:
+        image_tag = image_tag or variable
+        self.by_variable[variable] = info
+        self.by_tag[image_tag.lower()] = info
+        self.by_tag[variable.lower()] = info
+        for alias in (variable, image_tag, name):
+            if alias not in info.entry.aliases:
+                info.entry.aliases.append(alias)
 
     def create(
         self,
