@@ -107,3 +107,23 @@ class CharacterInventory:
     mention_index: list[Mention]               # All mentions, sorted by chapter/para/offset
 
 
+# --------------------------------------------------------------------------- #
+# Stage 2+ Models (placeholders for future stages)
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class RawLine:
+    """Corpus B line (Stage 2 output)."""
+    chapter: int
+    paragraph: int
+    text: str
+    quoted: bool
+    italic: bool
+    char_start: int
+    char_end: int
+    scare_quote: bool = False
+    scene_break_before: bool = False
+    group_id: Optional[int] = None       # Quote + attribution group
+    tag_of: Optional[int] = None         # Index of attribution tag line
+
+

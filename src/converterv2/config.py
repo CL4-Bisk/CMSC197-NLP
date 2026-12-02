@@ -83,10 +83,26 @@ class CharacterConfig:
 
 
 @dataclass(frozen=True)
+class BeatsConfig:
+    """Stage 2: Line splitting configuration."""
+    sentence_splitter: Literal["spacy", "pysbd"] = "spacy"
+    quote_pairs: dict[str, str] = field(default_factory=lambda: {
+        "“": "”",
+        '"': '"',
+        "«": "»",
+    })
+    custom_attribution_verbs: tuple[str, ...] = ()
+    max_attribution_distance: int = 200
+    scare_quote_threshold: int = 4
+    scare_quote_max_tag_distance: int = 200
+
+
+@dataclass(frozen=True)
 class PipelineConfig:
     """Top-level pipeline configuration."""
     preprocess: PreprocessConfig = field(default_factory=PreprocessConfig)
     characters: CharacterConfig = field(default_factory=CharacterConfig)
+    beats: BeatsConfig = field(default_factory=BeatsConfig)
 
     # Runtime
     source_path: str = ""
@@ -95,7 +111,7 @@ class PipelineConfig:
 
 
 # --------------------------------------------------------------------------- #
-# Default Title Prefixes (xianxia/xuanhuan + general)
+# Default Setting Prototypes
 # --------------------------------------------------------------------------- #
 
 
@@ -149,6 +165,24 @@ def _build_character_config(cfg: dict) -> CharacterConfig:
         role_patterns=tuple(cfg.get("role_patterns", [])),
         narrator_detection=cfg.get("narrator_detection", True),
         narrator_min_consistency=cfg.get("narrator_min_consistency", 0.8),
+    )
+
+
+def _build_beats_config(cfg: dict) -> BeatsConfig:
+    quote_pairs = cfg.get("quote_pairs", {})
+    if not quote_pairs:
+        quote_pairs = {
+            "“": "”",
+            '"': '"',
+            "«": "»",
+        }
+    return BeatsConfig(
+        sentence_splitter=cfg.get("sentence_splitter", "spacy"),
+        quote_pairs=quote_pairs,
+        custom_attribution_verbs=tuple(cfg.get("custom_attribution_verbs", [])),
+        max_attribution_distance=cfg.get("max_attribution_distance", 200),
+        scare_quote_threshold=cfg.get("scare_quote_threshold", 4),
+        scare_quote_max_tag_distance=cfg.get("scare_quote_max_tag_distance", 200),
     )
 
 
