@@ -82,8 +82,12 @@ def parse_say_statement(
     string_start = _first_string_start(remainder)
     if string_start is None:
         return None
-    parsed = _string_at(remainder, string_start)
+    source = remainder + (
+        "\n" + "\n".join(lines[index + 1:]) if index + 1 < len(lines) else ""
+    )
+    parsed = _string_at(source, string_start)
     if parsed is None:
         return None
-    text, _ = parsed
-    return SayStatement(speaker, text, 0)
+    text, end_offset = parsed
+    line_offset = source[string_start:end_offset].count("\n")
+    return SayStatement(speaker, text, line_offset)

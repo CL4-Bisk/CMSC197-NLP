@@ -91,6 +91,34 @@ label start:
     assert lines[1].speaker is None
 
 
+def test_multiline_say_strings_do_not_create_undeclared_characters():
+    source = '''define e = Character("Eileen")
+label start:
+    """
+    It isn't finished yet. Marion's notes aren't here.
+    """
+    e """The doctor's office wasn't open.
+    Eileen's appointment had been moved."""
+    e "We should go."
+    He "This speaker was never defined."
+'''
+
+    script = parse_renpy_text(source)
+    lines = script.events[0].scenarios[0].lines
+
+    assert [character.name for character in script.characters] == ["Eileen"]
+    assert [line.type for line in lines] == [
+        LineType.NARRATION,
+        LineType.DIALOGUE,
+        LineType.DIALOGUE,
+        LineType.NARRATION,
+    ]
+    assert "Marion's notes" in lines[0].text
+    assert "Eileen's appointment" in lines[1].text
+    assert lines[1].speaker == script.characters[0].id
+    assert lines[3].speaker is None
+
+
 def test_menu_choices_are_not_dialogue_and_warn_that_branches_are_flattened():
     source = '''define e = Character("Eileen")
 label start:

@@ -153,8 +153,6 @@ class _Parser:
 
         if speaker_var:
             info = self.characters.by_variable.get(speaker_var)
-            if info is None and speaker_var.lower() != "narrator":
-                info = self.characters.create(speaker_var)
             if info is not None and not info.is_narrator:
                 speaker_id = info.entry.id
                 line_type = LineType.DIALOGUE
@@ -179,7 +177,10 @@ class _Parser:
     def _parse_source(self, source_name: str, text: str) -> None:
         lines = text.splitlines()
         opaque_indent: Optional[int] = None
+        multiline_end = -1
         for index, raw_line in enumerate(lines):
+            if index <= multiline_end:
+                continue
             stripped = raw_line.strip()
             if not stripped or stripped.startswith("#"):
                 continue
@@ -274,6 +275,7 @@ class _Parser:
                         source_name, index + 1,
                         "multi-line say strings are extracted, but source line references point to their opening line",
                     )
+                    multiline_end = index + say.line_offset
 
     def parse(self) -> VNScript:
         self.register_characters()
