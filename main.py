@@ -137,7 +137,15 @@ def convert_to_vnscript_from_events(
 
 
 def write_vnscript(script: VNScript, output: str | None) -> None:
-    output_data = script.model_dump(mode="json")
+    is_pipeline2 = script.meta.pipeline == PipelineType.PIPELINE_2
+    output_data = script.model_dump(mode="json", exclude_none=is_pipeline2)
+    if is_pipeline2:
+        for event in output_data["events"]:
+            for scenario in event["scenarios"]:
+                for line in scenario["lines"]:
+                    if not line["emotions"]:
+                        line.pop("emotions")
+
     if output:
         out_path = Path(output)
         out_path.parent.mkdir(parents=True, exist_ok=True)

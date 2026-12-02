@@ -1,7 +1,9 @@
+import json
 from pathlib import Path
 
 import pytest
 
+from main import write_vnscript
 from src.extractor.renpy_parser import (
     RenPySyntaxWarning,
     extract_vnscript,
@@ -117,6 +119,43 @@ label start:
     assert "Eileen's appointment" in lines[1].text
     assert lines[1].speaker == script.characters[0].id
     assert lines[3].speaker is None
+
+
+def test_multiline_say_text_normalizes_whitespace():
+    source = '''label start:
+    """First sentence.
+
+        Second sentence."""
+'''
+
+    script = parse_renpy_text(source)
+
+    assert script.events[0].scenarios[0].lines[0].text == "First sentence. Second sentence."
+
+
+def test_pipeline2_json_omits_empty_and_null_line_fields(tmp_path: Path):
+    source = '''define e = Character("Eileen")
+label start:
+    "The room was quiet."
+    e "We should go."
+'''
+    script = parse_renpy_text(source)
+    output_path = tmp_path / "script.json"
+
+    write_vnscript(script, str(output_path))
+
+    output = json.loads(output_path.read_text(encoding="utf-8"))
+    narration, dialogue = output["events"][0]["scenarios"][0]["lines"]
+    assert "speaker" not in narration
+    assert "emotions" not in narration
+    assert "chapter" not in narration["source_ref"]
+    assert "paragraph" not in narration["source_ref"]
+    assert "char_start" not in narration["source_ref"]
+    assert "char_end" not in narration["source_ref"]
+    assert "emotions" not in dialogue
+    assert dialogue["speaker"] == script.characters[0].id
+    assert dialogue["dialogue_box_count"] == 1
+    assert dialogue["exceeds_dialogue_box"] is False
 
 
 def test_menu_choices_are_not_dialogue_and_warn_that_branches_are_flattened():

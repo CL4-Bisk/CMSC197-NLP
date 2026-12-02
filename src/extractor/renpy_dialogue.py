@@ -55,6 +55,10 @@ def _first_string_start(text: str, start: int = 0) -> Optional[int]:
     return None
 
 
+def _normalize_say_text(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def parse_say_statement(
     lines: list[str], index: int
 ) -> Optional[SayStatement]:
@@ -70,7 +74,11 @@ def parse_say_statement(
         if parsed is None:
             return None
         text, end_offset = parsed
-        return SayStatement(None, text, source[:end_offset].count("\n"))
+        return SayStatement(
+            None,
+            _normalize_say_text(text),
+            source[:end_offset].count("\n"),
+        )
 
     speaker_match = re.match(r"([A-Za-z_]\w*)\b(.*)$", body)
     if not speaker_match:
@@ -90,4 +98,4 @@ def parse_say_statement(
         return None
     text, end_offset = parsed
     line_offset = source[string_start:end_offset].count("\n")
-    return SayStatement(speaker, text, line_offset)
+    return SayStatement(speaker, _normalize_say_text(text), line_offset)
