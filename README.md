@@ -15,8 +15,8 @@ Pipeline 1 (Converter): Web Novel → VNScript JSON
 ├── Step 7: Segment into scenarios (setting/time) + plot events
 └── Step 8: Export to VNScript JSON + optional Ren'Py .rpy
 
-Pipeline 2 (Extractor): Ren'Py .rpy → VNScript JSON
-└── Parse labels, scenes, sprites, expressions, and dialogue lines
+Pipeline 2 (Extractor): Ren'Py .rpy → reference VNScript JSON
+└── Statically parse labels, scenes, sprites, expressions, and say statements
 
 Evaluation: Align Pipeline 1 output with Pipeline 2 ground truth
 └── Needleman-Wunsch fuzzy alignment + weighted scoring
@@ -69,35 +69,91 @@ python main.py "Chapter 1\n\nHe said \"Hello.\"" --is-text
 
 ### 5. Run Pipeline 2 (VN Extractor)
 
-Pipeline 2 extracts ground-truth VNScript JSON from Ren'Py (.rpy) script files for evaluation comparison.
+Pipeline 2 statically extracts reference VNScript JSON from plain-text Ren'Py
+`.rpy` files. It does not execute Ren'Py code.
 
 ```bash
 # Extract from a single .rpy file
 python main.py --pipeline 2 path/to/script.rpy
 
-# Extract from a folder of .rpy files (one file per label/event)
+# Extract from a folder of .rpy files (searched recursively)
 python main.py --pipeline 2 path/to/vn_scripts/
 
 # Specify output file
 python main.py --pipeline 2 path/to/script.rpy -o output/ground_truth.json
 ```
 
-**What Pipeline 2 extracts:**
+**Currently extracted:**
 
 | Ren'Py Element | VNScript Mapping |
 |----------------|------------------|
-| `label` statements | `PlotEvent.label` (event identifier) |
-| `scene` / `show` with background | `Scenario.background` |
-| `show` / `hide` character sprites | `CharacterEntry.image_tag`, `renpy_var` |
-| Character definitions (`define e = Character(...)`) | `CharacterEntry.name`, `renpy_var`, `image_tag` |
-| Dialogue lines (`e "Hello"`) | `ScriptLine` with `speaker`, `type=dialogue` |
-| Narration (`"Text"` or `narrator "Text"`) | `ScriptLine` with `type=narration` |
-| Monologue / internal thought (`"Text"` with specific character) | `ScriptLine` with `type=monologue` |
-| Sprite expressions (`show eileen happy`) | `ScriptLine.emotions` (mapped via `configs/emotions.yaml`) |
-| `scene` transitions | Scenario boundaries (setting changes) |
-| `call` / `jump` to labels | Event flow (optional) |
+| `label` statements | `PlotEvent.label` |
+| `scene` statements | New `Scenario`; image name in `background` and `name` |
+| `define e = Character("Name", image="tag")` | `CharacterEntry` with Ren'Py variable; image tag is used internally for sprite matching |
+| `show` / `hide` character statements | Character presence and active sprite expression |
+| Character say statements (`e "Hello"`) | `ScriptLine` with speaker and `type=dialogue` |
+| Say attributes (`e happy "Hello"`, `e @ sigh "Hello"`) | Mapped emotion on the dialogue line when the attribute is in `configs/emotions.yaml` |
+| Unattributed say statements (`"Text"`, `narrator "Text"`) | `ScriptLine` with `type=narration` |
+| Known sprite expression tags | Emotion on that character's following dialogue while the expression is active |
+| Source file and line | `ScriptLine.source_ref` |
 
-**Output:** Same VNScript JSON schema as Pipeline 1, with `source_type: "visual_novel"` and `pipeline: "extractor"`.
+The output uses the same VNScript schema as Pipeline 1, with
+`source_type: "visual_novel"` and `pipeline: "extractor"`.
+
+**Scope and limitations:** Pipeline 2 reads `.rpy` files only; it does not unpack
+`.rpa` archives or decompile `.rpyc` files. It does not run Ren'Py, execute
+`jump`/`call`, or determine a playable route. Menu choices are excluded as
+non-dialogue, while say statements in branches are collected in source order;
+the parser emits warnings where control flow is not evaluated. Ren'Py does not
+reliably distinguish dialogue from internal monologue in source syntax, so
+character say statements are classified as dialogue. Treat this output as an
+extracted comparison reference, not automatically verified ground truth.
+
+### Run with automatic pipeline detection
+
+Pass a supported file or folder to the launcher for your operating system. Both
+launchers select Pipeline 2 for `.rpy` inputs and Pipeline 1 for novel formats
+(`.txt`, `.md`, `.html`, `.htm`, `.xhtml`, or `.epub`). For folders, they detect
+the type from the contents; folders containing both types are rejected to avoid
+choosing the wrong pipeline.
+
+#### Windows (PowerShell)
+
+From PowerShell at the repository root:
+
+```powershell
+.\run.ps1 data/raw/vn/my_story/1_script.rpy
+.\run.ps1 data/raw/vn/my_story
+.\run.ps1 data/raw/wn/my_story/1_novel.html
+.\run.ps1 data/raw/wn/my_story
+```
+
+#### Linux (Bash)
+
+From the repository root, make the script executable once, then run it:
+
+```bash
+chmod +x run.sh
+./run.sh data/raw/vn/my_story/1_script.rpy
+./run.sh data/raw/vn/my_story
+./run.sh data/raw/wn/my_story/1_novel.html
+./run.sh data/raw/wn/my_story
+```
+
+Both launchers write JSON under `data/output/pipeline2_vn/` or
+`data/output/pipeline1_wn/`, grouped by the input's parent folder (for a file)
+or folder name (for a folder). For example, the first command writes
+`data/output/pipeline2_vn/my_story/1_script.json`. A Pipeline 1 folder produces
+one `<folder-name>.json`, because its files are chapters of one novel. A
+Pipeline 2 folder produces a separate JSON for each `.rpy` file, preserving any
+subfolder structure under the output story folder. For example, passing
+`data/raw/vn/my_story` with `1_script.rpy` and `2_script.rpy` produces
+`data/output/pipeline2_vn/my_story/1_script.json` and
+`data/output/pipeline2_vn/my_story/2_script.json`. Pipeline 1 folder inputs must
+have their chapter files directly inside the folder; Pipeline 2 searches
+recursively for `.rpy` files. The PowerShell script uses the repository
+`.venv` when available, otherwise `python` from `PATH`. The Bash script uses
+`.venv/bin/python`, then `python3` or `python` from `PATH`.
 
 ### 6. Run Tests
 
