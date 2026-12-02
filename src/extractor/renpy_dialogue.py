@@ -13,6 +13,7 @@ class SayStatement:
     speaker: Optional[str]
     text: str
     line_offset: int
+    attributes: tuple[str, ...] = ()
 
 
 _STRING_OPEN = re.compile(r"(?i:(?:br|rb|fr|rf|r|u|b|f)?)(\"\"\"|'''|\"|')")
@@ -106,4 +107,10 @@ def parse_say_statement(
         return None
     text, end_offset = parsed
     line_offset = source[string_start:end_offset].count("\n")
-    return SayStatement(speaker, _normalize_say_text(text), line_offset)
+    attributes = tuple(re.findall(r"[A-Za-z_]\w*", remainder[:string_start]))
+    return SayStatement(
+        speaker,
+        _normalize_say_text(text),
+        line_offset,
+        attributes,
+    )

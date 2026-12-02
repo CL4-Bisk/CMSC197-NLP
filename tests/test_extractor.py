@@ -73,6 +73,24 @@ label start:
     assert event.characters == [script.characters[0].id]
 
 
+def test_say_attributes_map_to_emotions():
+    source = '''define lord = Character("Lord", image="lord")
+label start:
+    lord @ sigh "Indeed."
+    lord neutral "This mansion has been waiting for someone like you."
+    lord happy "And now it is yours."
+'''
+
+    script = parse_renpy_text(source)
+    lines = script.events[0].scenarios[0].lines
+
+    assert [line.emotions[0].label for line in lines] == [
+        "sadness",
+        "neutral",
+        "joy",
+    ]
+
+
 def test_character_definitions_with_display_interpolation_and_narrator_say():
     source = r'''define marion = Character("Marion [marion_surname]", what_prefix="\"", what_suffix="\"", who_alt="Marion says, ")
 define narrator = Character(None)
@@ -158,6 +176,7 @@ label start:
 
     output = json.loads(output_path.read_text(encoding="utf-8"))
     narration, dialogue = output["events"][0]["scenarios"][0]["lines"]
+    assert "image_tag" not in output["characters"][0]
     assert "speaker" not in narration
     assert "emotions" not in narration
     assert "chapter" not in narration["source_ref"]

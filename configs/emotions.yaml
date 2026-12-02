@@ -10,6 +10,7 @@ canonical_emotions:
 
 # Maps Ren'Py sprite expression tags (Pipeline 2) to canonical emotions
 renpy_expression_map:
+  neutral: neutral
   normal: neutral
   default: neutral
   calm: neutral
@@ -22,6 +23,7 @@ renpy_expression_map:
   cry: sadness
   tears: sadness
   frown: sadness
+  sigh: sadness
   angry: anger
   mad: anger
   annoyed: anger

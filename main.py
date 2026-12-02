@@ -140,6 +140,8 @@ def write_vnscript(script: VNScript, output: str | None) -> None:
     is_pipeline2 = script.meta.pipeline == PipelineType.PIPELINE_2
     output_data = script.model_dump(mode="json", exclude_none=is_pipeline2)
     if is_pipeline2:
+        for character in output_data["characters"]:
+            character.pop("image_tag", None)
         for event in output_data["events"]:
             for scenario in event["scenarios"]:
                 for line in scenario["lines"]:

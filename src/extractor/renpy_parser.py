@@ -145,6 +145,7 @@ class _Parser:
         line_number: int,
         text: str,
         speaker_var: Optional[str],
+        say_attributes: tuple[str, ...] = (),
     ) -> None:
         scenario = self._ensure_scenario(event)
         speaker_id = None
@@ -158,7 +159,14 @@ class _Parser:
                 line_type = LineType.DIALOGUE
                 if speaker_id not in event.characters:
                     event.characters.append(speaker_id)
-                emotion = self.visible_emotions.get(speaker_id)
+                emotion = next(
+                    (
+                        self.expression_map[attribute.lower()]
+                        for attribute in say_attributes
+                        if attribute.lower() in self.expression_map
+                    ),
+                    self.visible_emotions.get(speaker_id),
+                )
                 if emotion:
                     emotions.append(EmotionTag(label=emotion))
 
@@ -269,6 +277,7 @@ class _Parser:
                     index + 1,
                     say.text,
                     say.speaker,
+                    say.attributes,
                 )
                 if say.line_offset:
                     self._warn(
