@@ -14,6 +14,10 @@ class SayStatement:
     text: str
     line_offset: int
     attributes: tuple[str, ...] = ()
+    is_extend: bool = False
+    leading_space: bool = False
+    trailing_space: bool = False
+    speaker_is_name: bool = False
 
 
 _STRING_OPEN = re.compile(r"(?i:(?:br|rb|fr|rf|r|u|b|f)?)(\"\"\"|'''|\"|')")
@@ -21,9 +25,9 @@ _ALT_TEXT_RE = re.compile(r"\{alt\}.*?\{/alt\}", re.IGNORECASE | re.DOTALL)
 _RENPY_TEXT_TAG_RE = re.compile(r"\{(?:/?[A-Za-z][\w-]*|/|=)[^{}]*\}")
 _HTML_TAG_RE = re.compile(r"<!--.*?-->|</?[A-Za-z][^>]*>", re.DOTALL)
 _SAY_KEYWORDS = {
-    "call", "default", "define", "elif", "else", "if", "init", "jump",
-    "label", "menu", "pass", "python", "return", "scene", "show", "hide",
-    "stop", "with", "while",
+    "call", "default", "define", "elif", "else", "extend", "if", "init",
+    "jump", "label", "menu", "pass", "play", "python", "queue", "return",
+    "scene", "show", "hide", "stop", "voice", "with", "while",
 }
 
 
@@ -83,18 +87,47 @@ def parse_say_statement(
         if parsed is None:
             return None
         text, end_offset = parsed
+        following = re.match(r"\s+", body[end_offset:])
+        if following is not None:
+            speaker_text_start = end_offset + following.end()
+            if _STRING_OPEN.match(body, speaker_text_start):
+                dialogue = _string_at(source, speaker_text_start)
+                if dialogue is not None:
+                    dialogue_text, dialogue_end = dialogue
+                    return SayStatement(
+                        speaker=text,
+                        text=_normalize_say_text(dialogue_text),
+                        line_offset=source[
+                            speaker_text_start:dialogue_end
+                        ].count("\n"),
+                        leading_space=bool(
+                            dialogue_text and dialogue_text[0].isspace()
+                        ),
+                        trailing_space=bool(
+                            dialogue_text and dialogue_text[-1].isspace()
+                        ),
+                        speaker_is_name=True,
+                    )
         return SayStatement(
-            None,
-            _normalize_say_text(text),
-            source[:end_offset].count("\n"),
+            speaker=None,
+            text=_normalize_say_text(text),
+            line_offset=source[:end_offset].count("\n"),
+            leading_space=bool(text and text[0].isspace()),
+            trailing_space=bool(text and text[-1].isspace()),
         )
 
-    speaker_match = re.match(r"([A-Za-z_]\w*)\b(.*)$", body)
-    if not speaker_match:
-        return None
-    speaker, remainder = speaker_match.groups()
-    if speaker.lower() in _SAY_KEYWORDS:
-        return None
+    extend_match = re.match(r"extend\b(.*)$", body)
+    is_extend = extend_match is not None
+    if is_extend:
+        speaker = None
+        remainder = extend_match.group(1)
+    else:
+        speaker_match = re.match(r"([A-Za-z_]\w*)\b(.*)$", body)
+        if not speaker_match:
+            return None
+        speaker, remainder = speaker_match.groups()
+        if speaker.lower() in _SAY_KEYWORDS:
+            return None
 
     string_start = _first_string_start(remainder)
     if string_start is None or "=" in remainder[:string_start]:
@@ -113,4 +146,7 @@ def parse_say_statement(
         _normalize_say_text(text),
         line_offset,
         attributes,
+        is_extend,
+        bool(text and text[0].isspace()),
+        bool(text and text[-1].isspace()),
     )

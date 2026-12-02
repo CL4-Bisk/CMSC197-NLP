@@ -72,14 +72,21 @@ python main.py "Chapter 1\n\nHe said \"Hello.\"" --is-text
 Pipeline 2 statically extracts reference VNScript JSON from plain-text Ren'Py
 `.rpy` files. It does not execute Ren'Py code.
 
+See [docs/PIPELINE_2_DOCS.md](docs/PIPELINE_2_DOCS.md) for a detailed guide to
+its architecture, parsing flow, output, and limitations.
+
 ```bash
 # Extract from a single .rpy file
 python main.py --pipeline 2 path/to/script.rpy
 
-# Extract from a folder of .rpy files (searched recursively)
+# Extract a folder recursively; each source gets a separate JSON file under
+# data/output/pipeline2_vn/<folder-name>/, preserving nested paths
 python main.py --pipeline 2 path/to/vn_scripts/
 
-# Specify output file
+# Use a custom output directory for a folder
+python main.py --pipeline 2 path/to/vn_scripts/ -o output/ground_truth/
+
+# Specify output file for a single source
 python main.py --pipeline 2 path/to/script.rpy -o output/ground_truth.json
 ```
 
@@ -92,10 +99,22 @@ python main.py --pipeline 2 path/to/script.rpy -o output/ground_truth.json
 | `define e = Character("Name", image="tag")` | `CharacterEntry` with Ren'Py variable; image tag is used internally for sprite matching |
 | `show` / `hide` character statements | Character presence and active sprite expression |
 | Character say statements (`e "Hello"`) | `ScriptLine` with speaker and `type=dialogue` |
+| Quoted speaker names (`"Eileen" "Hello"`) | Resolved by declared display name; unknown names remain dialogue without a character ID and emit a warning |
+| Say statements with an undeclared speaker variable | Kept as dialogue without a character ID; a warning is emitted |
 | Say attributes (`e happy "Hello"`, `e @ sigh "Hello"`) | Mapped emotion on the dialogue line when the attribute is in `configs/emotions.yaml` |
 | Unattributed say statements (`"Text"`, `narrator "Text"`) | `ScriptLine` with `type=narration` |
+| `extend` say statements | Appended to the previous say line while preserving spacing at the text boundary |
 | Known sprite expression tags | Emotion on that character's following dialogue while the expression is active |
 | Source file and line | `ScriptLine.source_ref` |
+
+Character definitions may span multiple lines. Literal names and translated
+literal names such as `Character(_("Eileen"))` are read without executing
+Ren'Py code. If a character name depends on a runtime value, the extractor uses
+the Ren'Py variable as a provisional name and emits a warning. An explicit
+`Character(None)` remains a narrator.
+Character definitions with the same resolved displayed name share one person
+entry, and their Ren'Py variables are retained as aliases. Names that cannot
+be resolved statically are not merged.
 
 The output uses the same VNScript schema as Pipeline 1, with
 `source_type: "visual_novel"` and `pipeline: "extractor"`.
@@ -108,6 +127,8 @@ the parser emits warnings where control flow is not evaluated. Ren'Py does not
 reliably distinguish dialogue from internal monologue in source syntax, so
 character say statements are classified as dialogue. Treat this output as an
 extracted comparison reference, not automatically verified ground truth.
+Sprite emotion state is isolated between conditional and menu branches; after a
+branch, an emotion is retained only when it is not changed by any branch.
 
 ### Run with automatic pipeline detection
 
@@ -204,7 +225,12 @@ wn2vn/
 │   │   └── pipeline.py         # Orchestrates Steps 1-9 end-to-end
 │   │
 │   ├── extractor/              # PIPELINE 2: Ren'Py .rpy -> VNScript JSON
-│   │   └── renpy_parser.py     # Parses labels, scenes, sprites/emotions, and lines
+│   │   ├── renpy_parser.py     # Coordinates source parsing and VNScript assembly
+│   │   ├── renpy_statements.py # Recognizes supported Ren'Py statement forms
+│   │   ├── renpy_emotion_state.py # Tracks sprite emotions across branches
+│   │   ├── renpy_character_definitions.py # Parses Character(...) definitions
+│   │   ├── renpy_characters.py # Registers identities, aliases, and image tags
+│   │   └── renpy_dialogue.py  # Parses say statements and cleans dialogue text
 │   │
 │   └── eval/                   # EVALUATION: Pipeline 1 vs. Pipeline 2
 │       ├── aligner.py          # Needleman-Wunsch fuzzy line aligner

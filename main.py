@@ -7,6 +7,7 @@ Usage:
     python main.py path/to/novel.txt -o out.json  # Specify output
     python main.py --config configs/pipeline1.yaml path/to/novel.txt
     python main.py --pipeline 2 path/to/script.rpy
+    python main.py --pipeline 2 path/to/script_folder/
 """
 
 from __future__ import annotations
@@ -147,6 +148,8 @@ def write_vnscript(script: VNScript, output: str | None) -> None:
                 for line in scenario["lines"]:
                     if not line["emotions"]:
                         line.pop("emotions")
+                    line.pop("dialogue_box_count", None)
+                    line.pop("exceeds_dialogue_box", None)
 
     if output:
         out_path = Path(output)
@@ -170,7 +173,11 @@ def main():
         default="1",
         help="Pipeline to run: 1 converts a web novel; 2 extracts a Ren'Py script",
     )
-    parser.add_argument("-o", "--output", help="Output JSON path")
+    parser.add_argument(
+        "-o",
+        "--output",
+        help="Output JSON file, or output directory for a Pipeline 2 folder",
+    )
     parser.add_argument("--config", default="configs/pipeline1.yaml", help="Config YAML path")
     parser.add_argument("--is-text", action="store_true", help="Treat source as raw text, not file path")
     args = parser.parse_args()
@@ -178,6 +185,52 @@ def main():
     if args.pipeline == "2":
         if args.is_text:
             parser.error("--is-text is only supported by Pipeline 1")
+        source_path = Path(args.source)
+        if source_path.is_dir():
+            source_dir = source_path.resolve()
+            renpy_files = sorted(
+                (
+                    path
+                    for path in source_dir.rglob("*")
+                    if path.is_file() and path.suffix.lower() == ".rpy"
+                ),
+                key=lambda path: path.relative_to(source_dir).as_posix().lower(),
+            )
+            if not renpy_files:
+                parser.error(f"No .rpy files found in {source_dir}")
+
+            if args.output:
+                output_dir = Path(args.output)
+                if output_dir.suffix.lower() == ".json":
+                    parser.error(
+                        "--output must be a directory when the Pipeline 2 "
+                        "source is a folder"
+                    )
+            else:
+                output_dir = (
+                    Path(__file__).resolve().parent
+                    / "data"
+                    / "output"
+                    / "pipeline2_vn"
+                    / source_dir.name
+                )
+
+            print(f"Extracting Ren'Py scripts from: {source_dir}", file=sys.stderr)
+            for renpy_file in renpy_files:
+                relative_source = renpy_file.relative_to(source_dir)
+                relative_output = relative_source.with_suffix(".json")
+                output_path = output_dir / relative_output
+
+                print(f"Extracting: {relative_source}", file=sys.stderr)
+                script = extract_vnscript(renpy_file)
+                print(
+                    f"Found {len(script.characters)} characters and "
+                    f"{len(script.events)} labels/events.",
+                    file=sys.stderr,
+                )
+                write_vnscript(script, str(output_path))
+            return
+
         print(f"Extracting Ren'Py script: {args.source}", file=sys.stderr)
         script = extract_vnscript(args.source)
         print(
