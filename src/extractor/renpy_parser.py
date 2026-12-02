@@ -221,7 +221,16 @@ class _Parser:
 
         if speaker_var:
             info = self.characters.by_variable.get(speaker_var)
-            if info is not None and not info.is_narrator:
+            if info is None:
+                line_type = LineType.DIALOGUE
+                self._warn(
+                    source_name,
+                    line_number,
+                    f"speaker variable '{speaker_var}' is not declared in the "
+                    "parsed sources; keeping the line as dialogue without a "
+                    "character ID",
+                )
+            elif not info.is_narrator:
                 speaker_id = info.entry.id
                 line_type = LineType.DIALOGUE
                 if speaker_id not in event.characters:

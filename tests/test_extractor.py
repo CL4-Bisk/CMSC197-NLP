@@ -248,7 +248,10 @@ label start:
     He "This speaker was never defined."
 '''
 
-    script = parse_renpy_text(source)
+    with pytest.warns(
+        RenPySyntaxWarning, match="speaker variable 'He'.*parsed sources"
+    ):
+        script = parse_renpy_text(source)
     lines = script.events[0].scenarios[0].lines
 
     assert [character.name for character in script.characters] == ["Eileen"]
@@ -256,7 +259,7 @@ label start:
         LineType.NARRATION,
         LineType.DIALOGUE,
         LineType.DIALOGUE,
-        LineType.NARRATION,
+        LineType.DIALOGUE,
     ]
     assert "Marion's notes" in lines[0].text
     assert "Eileen's appointment" in lines[1].text
