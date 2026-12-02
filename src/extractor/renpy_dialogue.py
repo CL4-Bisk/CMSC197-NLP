@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import html
 import re
 from dataclasses import dataclass
 from typing import Optional
@@ -15,6 +16,9 @@ class SayStatement:
 
 
 _STRING_OPEN = re.compile(r"(?i:(?:br|rb|fr|rf|r|u|b|f)?)(\"\"\"|'''|\"|')")
+_ALT_TEXT_RE = re.compile(r"\{alt\}.*?\{/alt\}", re.IGNORECASE | re.DOTALL)
+_RENPY_TEXT_TAG_RE = re.compile(r"\{(?:/?[A-Za-z][\w-]*|/|=)[^{}]*\}")
+_HTML_TAG_RE = re.compile(r"<!--.*?-->|</?[A-Za-z][^>]*>", re.DOTALL)
 _SAY_KEYWORDS = {
     "call", "default", "define", "elif", "else", "if", "init", "jump",
     "label", "menu", "pass", "python", "return", "scene", "show", "hide",
@@ -56,6 +60,10 @@ def _first_string_start(text: str, start: int = 0) -> Optional[int]:
 
 
 def _normalize_say_text(text: str) -> str:
+    text = _ALT_TEXT_RE.sub("", text)
+    text = _RENPY_TEXT_TAG_RE.sub("", text)
+    text = _HTML_TAG_RE.sub("", text)
+    text = html.unescape(text)
     return re.sub(r"\s+", " ", text).strip()
 
 

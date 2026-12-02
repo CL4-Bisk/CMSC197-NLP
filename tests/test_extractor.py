@@ -133,6 +133,18 @@ def test_multiline_say_text_normalizes_whitespace():
     assert script.events[0].scenarios[0].lines[0].text == "First sentence. Second sentence."
 
 
+def test_say_text_removes_renpy_and_html_markup():
+    source = '''label start:
+    "We have {noalt}Antimemetics{/noalt}{alt}anti-memetics{/alt}, {i}hello{/i}. <b>HTML</b> &amp; text."
+'''
+
+    script = parse_renpy_text(source)
+
+    assert script.events[0].scenarios[0].lines[0].text == (
+        "We have Antimemetics, hello. HTML & text."
+    )
+
+
 def test_pipeline2_json_omits_empty_and_null_line_fields(tmp_path: Path):
     source = '''define e = Character("Eileen")
 label start:
