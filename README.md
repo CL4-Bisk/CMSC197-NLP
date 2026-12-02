@@ -114,6 +114,8 @@ the parser emits warnings where control flow is not evaluated. Ren'Py does not
 reliably distinguish dialogue from internal monologue in source syntax, so
 character say statements are classified as dialogue. Treat this output as an
 extracted comparison reference, not automatically verified ground truth.
+Sprite emotion state is isolated between conditional and menu branches; after a
+branch, an emotion is retained only when it is not changed by any branch.
 
 ### Run with automatic pipeline detection
 

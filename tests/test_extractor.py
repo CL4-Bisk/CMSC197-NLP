@@ -336,6 +336,104 @@ label start:
     ]
 
 
+def test_if_else_branches_do_not_share_sprite_emotion_state():
+    source = '''
+        define e = Character("Eileen", image="e")
+        label start:
+            show e neutral
+            if route:
+                show e happy
+                e "Conditional route."
+            else:
+                e "Alternative route."
+            e "After the branch."
+    '''
+
+    with pytest.warns(RenPySyntaxWarning, match="control flow"):
+        script = parse_renpy_text(source)
+
+    lines = script.events[0].scenarios[0].lines
+    assert [line.text for line in lines] == [
+        "Conditional route.",
+        "Alternative route.",
+        "After the branch.",
+    ]
+    assert [[emotion.label for emotion in line.emotions] for line in lines] == [
+        ["joy"],
+        ["neutral"],
+        [],
+    ]
+
+
+def test_one_sided_if_does_not_leak_emotion_after_branch():
+    source = '''define e = Character("Eileen", image="e")
+label start:
+    if route:
+        show e sad
+        e "Inside the conditional."
+    e "After the conditional."
+'''
+
+    with pytest.warns(RenPySyntaxWarning, match="control flow"):
+        script = parse_renpy_text(source)
+
+    lines = script.events[0].scenarios[0].lines
+    assert [[emotion.label for emotion in line.emotions] for line in lines] == [
+        ["sadness"],
+        [],
+    ]
+
+
+def test_nested_if_does_not_leak_emotion_past_inner_or_outer_branch():
+    source = '''define e = Character("Eileen", image="e")
+label start:
+    show e neutral
+    if outer_route:
+        if inner_route:
+            show e happy
+        e "After the inner conditional."
+    e "After the outer conditional."
+'''
+
+    with pytest.warns(RenPySyntaxWarning, match="control flow"):
+        script = parse_renpy_text(source)
+
+    lines = script.events[0].scenarios[0].lines
+    assert [[emotion.label for emotion in line.emotions] for line in lines] == [
+        [],
+        [],
+    ]
+
+
+def test_menu_choices_do_not_share_sprite_emotion_state():
+    source = '''define e = Character("Eileen", image="e")
+label start:
+    show e neutral
+    menu:
+        "Left":
+            show e happy
+            e "Left choice."
+        "Right":
+            e "Right choice."
+    e "After the menu."
+'''
+
+    with pytest.warns(RenPySyntaxWarning, match="menu branches"):
+        script = parse_renpy_text(source)
+
+    lines = script.events[0].scenarios[0].lines
+    assert [line.text for line in lines] == [
+        "Left choice.",
+        "Right choice.",
+        "After the menu.",
+    ]
+    assert [[emotion.label for emotion in line.emotions] for line in lines] == [
+        ["joy"],
+        ["neutral"],
+        [],
+    ]
+
+
 def test_folder_input_is_naturally_sorted_and_source_paths_are_relative(tmp_path: Path):
     (tmp_path / "chapter_10.rpy").write_text(
         'label ten:\n    "Ten."\n', encoding="utf-8"
