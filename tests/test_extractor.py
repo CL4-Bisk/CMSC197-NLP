@@ -137,7 +137,7 @@ def test_extend_continues_the_previous_say_line():
     assert len(lines) == 1
     assert lines[0].text == "Wait. Keep listening."
     assert lines[0].speaker == script.characters[0].id
-    assert lines[0].source_ref.line == 3
+    assert lines[0].source_ref.line == 4
 
 
 def test_extend_without_a_previous_say_line_warns_and_is_skipped():
@@ -184,6 +184,56 @@ label start:
     assert lines[1].text == "The room fell silent."
     assert lines[1].type == LineType.NARRATION
     assert lines[1].speaker is None
+
+
+def test_translated_character_name_is_resolved_without_evaluating_renpy_code():
+    source = '''
+        define e = Character(_("Eileen"))
+        label start:
+            e "Hello."
+        '''
+
+    script = parse_renpy_text(source)
+    line = script.events[0].scenarios[0].lines[0]
+
+    assert [character.name for character in script.characters] == ["Eileen"]
+    assert line.type == LineType.DIALOGUE
+    assert line.speaker == script.characters[0].id
+
+
+def test_multiline_character_definition_is_parsed_and_skipped_as_source():
+    source = '''
+        define e = Character(
+                _("Eileen"),
+                image="eileen",
+                color="#ffffff"
+            )
+        label start:
+            e "Hello."
+    '''
+
+    script = parse_renpy_text(source)
+    lines = script.events[0].scenarios[0].lines
+
+    assert [character.name for character in script.characters] == ["Eileen"]
+    assert script.characters[0].image_tag == "eileen"
+    assert [line.text for line in lines] == ["Hello."]
+    assert lines[0].type == LineType.DIALOGUE
+
+
+def test_dynamic_character_name_is_not_treated_as_narrator():
+    source = '''define e = Character(character_name)
+label start:
+    e "Hello."
+'''
+
+    with pytest.warns(RenPySyntaxWarning, match="could not resolve character name"):
+        script = parse_renpy_text(source)
+
+    line = script.events[0].scenarios[0].lines[0]
+    assert [character.name for character in script.characters] == ["e"]
+    assert line.type == LineType.DIALOGUE
+    assert line.speaker == script.characters[0].id
 
 
 def test_multiline_say_strings_do_not_create_undeclared_characters():

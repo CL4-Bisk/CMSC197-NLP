@@ -27,7 +27,11 @@ from src.schema import (
     SourceType,
     VNScript,
 )
-from src.extractor.renpy_characters import CharacterInfo, RenPyCharacterRegistry
+from src.extractor.renpy_characters import (
+    CharacterInfo,
+    RenPyCharacterRegistry,
+    parse_character_definition,
+)
 from src.extractor.renpy_dialogue import parse_say_statement
 
 
@@ -88,7 +92,10 @@ class _Parser:
     menu_indents: list[int] = field(default_factory=list)
 
     def register_characters(self) -> None:
-        self.characters.register_sources(self.sources)
+        for source_name, line_number, message in self.characters.register_sources(
+            self.sources
+        ):
+            self._warn(source_name, line_number, message)
 
     def _warn(self, source_name: str, line_number: int, message: str) -> None:
         warnings.warn(
@@ -220,6 +227,13 @@ class _Parser:
                 opaque_indent = None
             if _OPAQUE_BLOCK_RE.match(stripped):
                 opaque_indent = indent
+                continue
+
+            definition = parse_character_definition(lines, index)
+            if definition is not None:
+                multiline_end = max(
+                    multiline_end, index + definition.line_offset
+                )
                 continue
 
             label_match = _LABEL_RE.match(raw_line)

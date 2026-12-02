@@ -97,6 +97,12 @@ python main.py --pipeline 2 path/to/script.rpy -o output/ground_truth.json
 | Known sprite expression tags | Emotion on that character's following dialogue while the expression is active |
 | Source file and line | `ScriptLine.source_ref` |
 
+Character definitions may span multiple lines. Literal names and translated
+literal names such as `Character(_("Eileen"))` are read without executing
+Ren'Py code. If a character name depends on a runtime value, the extractor uses
+the Ren'Py variable as a provisional name and emits a warning. An explicit
+`Character(None)` remains a narrator.
+
 The output uses the same VNScript schema as Pipeline 1, with
 `source_type: "visual_novel"` and `pipeline: "extractor"`.
 
