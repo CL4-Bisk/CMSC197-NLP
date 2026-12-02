@@ -98,25 +98,6 @@ class PipelineConfig:
 # Default Title Prefixes (xianxia/xuanhuan + general)
 # --------------------------------------------------------------------------- #
 
-DEFAULT_TITLE_PREFIXES: tuple[str, ...] = (
-    # Compound prefixes (checked first, longest match wins)
-    "young master", "senior brother", "junior brother", "senior sister", "junior sister",
-    "sect master", "patriarch", "matriarch", "daoist master",
-    # Cultivation titles
-    "senior", "elder", "master", "lord", "lady",
-    "prince", "princess", "emperor", "empress", "general", "commander",
-    "ancestor", "daoist", "venerable", "reverend", "sage", "immortal", "cultivator",
-    # Family/relation
-    "brother", "sister", "uncle", "aunt", "grandfather", "grandmother",
-    "father", "mother", "son", "daughter", "cousin",
-    # Generic
-    "mr", "mrs", "ms", "dr", "prof", "sir", "madam",
-)
-
-# Title prefixes WITH periods for stripping
-TITLE_PREFIXES_WITH_PERIODS = DEFAULT_TITLE_PREFIXES + (
-    "dr.", "mr.", "mrs.", "ms.", "prof.", "rev.", "fr.", "sr.", "br.",
-)
 
 
 # --------------------------------------------------------------------------- #
@@ -152,6 +133,22 @@ def _build_preprocess_config(cfg: dict) -> PreprocessConfig:
         drop_noise=cfg.get("drop_noise", True),
         extra_noise_patterns=tuple(cfg.get("extra_noise_patterns", [])),
         quote_pairs=cfg.get("quote_pairs", {}),
+    )
+
+
+def _build_character_config(cfg: dict) -> CharacterConfig:
+    title_prefixes = cfg.get("title_prefixes", [])
+    if not title_prefixes:
+        title_prefixes = TITLE_PREFIXES_WITH_PERIODS
+    return CharacterConfig(
+        ner_model=cfg.get("ner_model", "spacy_sm"),
+        coref_model=cfg.get("coref_model", "fastcoref"),
+        fuzzy_threshold=cfg.get("fuzzy_threshold", 85),
+        title_prefixes=tuple(title_prefixes),
+        min_mentions_for_character=cfg.get("min_mentions_for_character", 2),
+        role_patterns=tuple(cfg.get("role_patterns", [])),
+        narrator_detection=cfg.get("narrator_detection", True),
+        narrator_min_consistency=cfg.get("narrator_min_consistency", 0.8),
     )
 
 

@@ -21,7 +21,7 @@ PreprocessResult (chapters + paragraphs)
          ▼
 ┌──────────────────────────────────────┐
 │ PASS 1: Candidate Extraction         │
-│ • NER: spaCy PERSON entities         │
+│ • NER: spaCy PERSON on original text │
 │ • POS: PROPN as nsubj/dobj/pobj      │
 │ • Output: Mention list with offsets  │
 └──────────────────────────────────────┘
@@ -132,8 +132,8 @@ Candidate "Emilia-tan"
 - Else → "western" (Given Surname)
 
 **Canonical Name Selection:**
-- Score = `(token_count, character_length)` — prefers fullest form
-- `"Young Master Lin"` (3 tokens) > `"Lin Feng"` (2) > `"Lin"` (1)
+- Score = `(token_count, -char_length, -has_leading_possessive, -has_possessive, -has_title, -has_suffix)` — prefers shortest, fullest form
+- `"Emilia"` (1 token) > `"Emilia-tan"` (2 tokens with suffix) > `"Emilia-tan's"` (possessive)
 
 ### Step 3: Post-Clustering Surname Aliases (`_add_surname_aliases`)
 

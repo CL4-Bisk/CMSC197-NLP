@@ -36,18 +36,27 @@ def _stable_id(name: str) -> str:
 
 
 def _strip_titles(name: str, prefixes: tuple[str, ...]) -> str:
-    lower = name.lower().strip()
+    result = name.strip()
+    lower = result.lower()
+    # Strip leading possessives: 's, ’s, 's, ’s
+    if re.match(r"^['’]s\s+", lower):
+        result = re.sub(r"^['’]s\s+", "", result)
+        lower = result.lower()
     for prefix in sorted(prefixes, key=len, reverse=True):
         if lower.startswith(prefix + " "):
-            return name[len(prefix) + 1:].strip()
+            return result[len(prefix) + 1:].strip()
         if lower == prefix:
             return ""
-    return name
+    return result
 
 
 def _normalize_for_matching(name: str, prefixes: tuple[str, ...]) -> str:
     stripped = _strip_titles(name, prefixes)
     stripped = _strip_nickname_suffixes(stripped)
+    # Strip possessives: 's, ’s, 's, ’s (both straight and curly apostrophes)
+    stripped = re.sub(r"['’]s\b", "", stripped, flags=re.IGNORECASE)
+    # Also handle standalone possessive apostrophes at end
+    stripped = re.sub(r"['’]\b", "", stripped)
     return re.sub(r"[^\w\s]", "", stripped).lower().strip()
 
 
@@ -75,6 +84,12 @@ def _strip_nickname_suffixes(name: str) -> str:
         # Handle direct: Emiliatan (less common)
         if lower.endswith(suffix) and len(name) > len(suffix) + 1:
             return name[:-len(suffix)]
+        # Handle possessive after suffix: Emilia-tan's / Emilia-tan’s
+        for apos in ("'s", "’s"):
+            if lower.endswith("-" + suffix + apos):
+                return name[:-(len(suffix) + 1 + len(apos))]
+            if lower.endswith(suffix + apos) and len(name) > len(suffix) + len(apos) + 1:
+                return name[:-(len(suffix) + len(apos))]
     return name
 
 
@@ -503,12 +518,31 @@ def _cluster_aliases(
             canonical = max(cluster, key=lambda c: len(c.canonical_name)).canonical_name
         else:
             # Prefer the most complete form: most tokens, then longest length
+            # But penalize forms with possessives, titles, or nickname suffixes
             stripped_forms = [_strip_titles(_strip_nickname_suffixes(n), prefixes) for n in all_names]
-            # Score: (token_count, character_length) - higher is better
-            def score_form(form: str) -> tuple[int, int]:
+            # Score: (token_count, character_length, -has_possessive, -has_title, -has_suffix)
+            def score_form(form: str) -> tuple[int, int, int, int, int]:
                 parts = form.split()
-                return (len(parts), len(form))
-            canonical = max(set(stripped_forms), key=score_form)
+                has_possessive = 1 if re.search(r"['’]s\b", form, re.IGNORECASE) else 0
+                has_title = 1 if any(form.lower().startswith(p + " ") for p in prefixes) else 0
+                has_suffix = 1 if any(form.lower().endswith("-" + s) or form.lower().endswith(s)
+                                     for s in NICKNAME_SUFFIXES) else 0
+                return (len(parts), len(form), -has_possessive, -has_title, -has_suffix)
+            # Score each original name (score_form expects original name to check possessives/suffixes)
+            def score_form(form: str) -> tuple[int, int, int, int, int, int, int]:
+                # Strip leading possessives for token counting
+                form_stripped = re.sub(r"^['’]s\s+", "", form)
+                parts = form_stripped.split()
+                has_possessive = 1 if re.search(r"['’]s\b", form, re.IGNORECASE) else 0
+                has_leading_possessive = 1 if re.match(r"^['’]s\s+", form) else 0
+                has_title = 1 if any(form.lower().startswith(p + " ") for p in prefixes) else 0
+                has_suffix = 1 if any(form.lower().endswith("-" + s) or form.lower().endswith(s)
+                                     for s in NICKNAME_SUFFIXES) else 0
+                # Score: (token_count, -char_length, -has_leading_possessive, -has_possessive, -has_title, -has_suffix)
+                # Negative length = shorter is better
+                return (len(parts), -len(form), -has_leading_possessive, -has_possessive, -has_title, -has_suffix)
+
+            canonical = max(all_names, key=score_form)
 
         merged_char = Character(
             id=_stable_id(canonical),
@@ -623,7 +657,7 @@ def build_inventory(
     prefixes = config.title_prefixes or TITLE_PREFIXES_WITH_PERIODS
     role_patterns = config.role_patterns or DEFAULT_ROLE_PATTERNS
 
-    # 1. NER - single pass per chapter
+    # 1. NER - single pass per chapter on ORIGINAL text (better NER accuracy)
     nlp = _load_spacy_ner("en_core_web_trf" if config.ner_model == "spacy_trf" else "en_core_web_sm")
 
     all_mentions: list[Mention] = []
