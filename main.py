@@ -148,6 +148,8 @@ def write_vnscript(script: VNScript, output: str | None) -> None:
                 for line in scenario["lines"]:
                     if not line["emotions"]:
                         line.pop("emotions")
+                    line.pop("dialogue_box_count", None)
+                    line.pop("exceeds_dialogue_box", None)
 
     if output:
         out_path = Path(output)

@@ -10,7 +10,16 @@ from src.extractor.renpy_parser import (
     extract_vnscript,
     parse_renpy_text,
 )
-from src.schema import LineType, PipelineType, SourceType
+from src.schema import (
+    LineType,
+    PipelineType,
+    PlotEvent,
+    Scenario,
+    ScriptLine,
+    ScriptMeta,
+    SourceType,
+    VNScript,
+)
 
 
 def test_extracts_labels_scenes_lines_speakers_and_sprite_emotion():
@@ -381,7 +390,9 @@ def test_say_text_removes_renpy_and_html_markup():
     )
 
 
-def test_pipeline2_json_omits_empty_and_null_line_fields(tmp_path: Path):
+def test_pipeline2_json_omits_empty_null_and_dialogue_box_estimate_fields(
+    tmp_path: Path,
+):
     source = '''define e = Character("Eileen")
 label start:
     "The room was quiet."
@@ -403,8 +414,42 @@ label start:
     assert "char_end" not in narration["source_ref"]
     assert "emotions" not in dialogue
     assert dialogue["speaker"] == script.characters[0].id
-    assert dialogue["dialogue_box_count"] == 1
-    assert dialogue["exceeds_dialogue_box"] is False
+    for line in (narration, dialogue):
+        assert "dialogue_box_count" not in line
+        assert "exceeds_dialogue_box" not in line
+
+
+def test_pipeline1_json_keeps_dialogue_box_estimates(tmp_path: Path):
+    line = ScriptLine(
+        id="ln_000001",
+        text="A line of dialogue.",
+        type=LineType.DIALOGUE,
+    )
+    script = VNScript(
+        meta=ScriptMeta(
+            title="Novel",
+            source_type=SourceType.WEB_NOVEL,
+            pipeline=PipelineType.PIPELINE_1,
+        ),
+        events=[
+            PlotEvent(
+                id="evt_001",
+                chapter=1,
+                scenarios=[
+                    Scenario(id="scn_001", name="Scene", lines=[line])
+                ],
+            )
+        ],
+    )
+    output_path = tmp_path / "pipeline1.json"
+
+    write_vnscript(script, str(output_path))
+
+    line_data = json.loads(output_path.read_text(encoding="utf-8"))[
+        "events"
+    ][0]["scenarios"][0]["lines"][0]
+    assert line_data["dialogue_box_count"] == 1
+    assert line_data["exceeds_dialogue_box"] is False
 
 
 def test_menu_choices_are_not_dialogue_and_warn_that_branches_are_flattened():
