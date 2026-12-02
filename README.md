@@ -222,7 +222,12 @@ wn2vn/
 │   │   └── pipeline.py         # Orchestrates Steps 1-9 end-to-end
 │   │
 │   ├── extractor/              # PIPELINE 2: Ren'Py .rpy -> VNScript JSON
-│   │   └── renpy_parser.py     # Parses labels, scenes, sprites/emotions, and lines
+│   │   ├── renpy_parser.py     # Coordinates source parsing and VNScript assembly
+│   │   ├── renpy_statements.py # Recognizes supported Ren'Py statement forms
+│   │   ├── renpy_emotion_state.py # Tracks sprite emotions across branches
+│   │   ├── renpy_character_definitions.py # Parses Character(...) definitions
+│   │   ├── renpy_characters.py # Registers identities, aliases, and image tags
+│   │   └── renpy_dialogue.py  # Parses say statements and cleans dialogue text
 │   │
 │   └── eval/                   # EVALUATION: Pipeline 1 vs. Pipeline 2
 │       ├── aligner.py          # Needleman-Wunsch fuzzy line aligner

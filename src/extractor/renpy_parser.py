@@ -27,30 +27,29 @@ from src.schema import (
     SourceType,
     VNScript,
 )
+from src.extractor.renpy_character_definitions import parse_character_definition
 from src.extractor.renpy_characters import (
     CharacterInfo,
     RenPyCharacterRegistry,
-    parse_character_definition,
 )
 from src.extractor.renpy_dialogue import parse_say_statement
+from src.extractor.renpy_emotion_state import BranchEmotionTracker
+from src.extractor.renpy_statements import (
+    is_alternative_branch,
+    is_branch_block,
+    is_flow_statement,
+    is_menu_block,
+    is_menu_choice,
+    is_opaque_block_start,
+    parse_hide_statement,
+    parse_label,
+    parse_scene_statement,
+    parse_show_statement,
+)
 
 
 class RenPySyntaxWarning(UserWarning):
     """A Ren'Py construct affects execution but is not interpreted by this parser."""
-
-
-_LABEL_RE = re.compile(r"^\s*label\s+([\w.]+)(?:\s*\([^)]*\))?\s*:")
-_OPAQUE_BLOCK_RE = re.compile(r"^(?:screen\b|python\s*:|init\s+python\s*:)")
-_FLOW_WARNING_RE = re.compile(r"^(?:if|elif|else|menu|jump|call|return|while)\b")
-_BRANCH_BLOCK_RE = re.compile(r"^(?:if|elif|else|while)\b")
-_ALTERNATIVE_BRANCH_RE = re.compile(r"^(?:elif|else)\b")
-
-
-@dataclass
-class _BranchEmotionState:
-    indent: int
-    baseline: dict[str, str]
-    changed: set[str] = field(default_factory=set)
 
 
 def _natural_key(value: str) -> list[object]:
@@ -97,9 +96,10 @@ class _Parser:
     line_counter: int = 0
     event_counter: int = 0
     scenario_counter: int = 0
-    visible_emotions: dict[str, str] = field(default_factory=dict)
+    emotion_state: BranchEmotionTracker = field(
+        default_factory=BranchEmotionTracker
+    )
     menu_indents: list[int] = field(default_factory=list)
-    branch_emotion_states: list[_BranchEmotionState] = field(default_factory=list)
     last_say_trailing_space: bool = False
 
     def register_characters(self) -> None:
@@ -117,60 +117,11 @@ class _Parser:
 
     def _new_event(self, label: Optional[str]) -> PlotEvent:
         self.event_counter += 1
-        self.visible_emotions.clear()
-        self.branch_emotion_states.clear()
+        self.emotion_state.reset_for_event()
         return PlotEvent(
             id=f"evt_{self.event_counter:03d}",
             label=label,
             scenarios=[],
-        )
-
-    def _mark_branch_emotions_changed(
-        self, character_id: Optional[str] = None
-    ) -> None:
-        for state in self.branch_emotion_states:
-            if character_id is None:
-                state.changed.update(state.baseline)
-                state.changed.update(self.visible_emotions)
-            else:
-                state.changed.add(character_id)
-
-    def _close_branch_emotion_states(
-        self, indent: int, *, alternative: bool = False
-    ) -> tuple[Optional[dict[str, str]], set[str]]:
-        alternative_baseline = None
-        alternative_changes: set[str] = set()
-        while (
-            self.branch_emotion_states
-            and indent <= self.branch_emotion_states[-1].indent
-        ):
-            state = self.branch_emotion_states.pop()
-            if alternative and state.indent == indent and alternative_baseline is None:
-                alternative_baseline = state.baseline.copy()
-                alternative_changes = state.changed.copy()
-                self.visible_emotions = alternative_baseline.copy()
-            else:
-                self.visible_emotions = {
-                    character_id: emotion
-                    for character_id, emotion in state.baseline.items()
-                    if character_id not in state.changed
-                }
-        return alternative_baseline, alternative_changes
-
-    def _begin_branch_emotion_state(
-        self,
-        indent: int,
-        baseline: Optional[dict[str, str]] = None,
-        changed: Optional[set[str]] = None,
-    ) -> None:
-        self.branch_emotion_states.append(
-            _BranchEmotionState(
-                indent=indent,
-                baseline=(
-                    self.visible_emotions if baseline is None else baseline
-                ).copy(),
-                changed=set() if changed is None else changed.copy(),
-            )
         )
 
     def _ensure_event(self) -> PlotEvent:
@@ -200,8 +151,8 @@ class _Parser:
         else:
             scenario.name = background or "unspecified setting"
             scenario.background = background
-        self._mark_branch_emotions_changed()
-        self.visible_emotions.clear()
+        self.emotion_state.mark_changed()
+        self.emotion_state.visible_emotions.clear()
 
     def _character_for_tag(self, tag: str) -> Optional[CharacterInfo]:
         return self.characters.for_tag(tag)
@@ -254,7 +205,7 @@ class _Parser:
                         for attribute in say_attributes
                         if attribute.lower() in self.expression_map
                     ),
-                    self.visible_emotions.get(speaker_id),
+                    self.emotion_state.visible_emotions.get(speaker_id),
                 )
                 if emotion:
                     emotions.append(EmotionTag(label=emotion))
@@ -297,13 +248,138 @@ class _Parser:
             previous_line.text = f"{previous_line.text}{separator}{text}"
         self.last_say_trailing_space = trailing_space
 
+    def _handle_control_flow(
+        self,
+        source_name: str,
+        line_number: int,
+        stripped: str,
+        indent: int,
+        menu_choice: bool,
+        alternative_baseline: Optional[dict[str, str]],
+        alternative_changes: set[str],
+    ) -> bool:
+        if is_menu_block(stripped):
+            self._warn(
+                source_name,
+                line_number,
+                "menu branches are not executed; their dialogue is collected in source order",
+            )
+            self.menu_indents.append(indent)
+            self.emotion_state.begin_at(indent)
+            return True
+        if menu_choice:
+            self.emotion_state.begin_at(
+                indent, alternative_baseline, alternative_changes
+            )
+            return True
+
+        if is_flow_statement(stripped):
+            self._warn(
+                source_name,
+                line_number,
+                "control flow is not executed; extraction follows source order",
+            )
+            if is_branch_block(stripped):
+                self.emotion_state.begin_at(
+                    indent, alternative_baseline, alternative_changes
+                )
+            else:
+                self.emotion_state.mark_changed()
+                self.emotion_state.visible_emotions.clear()
+        return False
+
+    def _handle_scene(self, stripped: str) -> bool:
+        scene = parse_scene_statement(stripped)
+        if scene is None:
+            return False
+        self._set_scene(self._ensure_event(), scene.background)
+        return True
+
+    def _handle_show(self, stripped: str) -> bool:
+        show = parse_show_statement(stripped)
+        if show is None:
+            return False
+        info = self._character_for_tag(show.tag)
+        if info is None:
+            return True
+
+        event = self._ensure_event()
+        if info.entry.id not in event.characters:
+            event.characters.append(info.entry.id)
+        self.emotion_state.mark_changed(info.entry.id)
+        expression = re.split(
+            r"\s+(?:at|onlayer|as|with)\b",
+            show.suffix,
+            maxsplit=1,
+        )[0]
+        emotion = next(
+            (
+                self.expression_map[token.lower()]
+                for token in expression.split()
+                if token.lower() in self.expression_map
+            ),
+            None,
+        )
+        if emotion:
+            self.emotion_state.visible_emotions[info.entry.id] = emotion
+        else:
+            self.emotion_state.visible_emotions.pop(info.entry.id, None)
+        return True
+
+    def _handle_hide(self, stripped: str) -> bool:
+        hide_tag = parse_hide_statement(stripped)
+        if hide_tag is None:
+            return False
+        info = self.characters.by_tag.get(hide_tag.lower())
+        if info:
+            self.emotion_state.mark_changed(info.entry.id)
+            self.emotion_state.visible_emotions.pop(info.entry.id, None)
+        return True
+
+    def _handle_say(
+        self, lines: list[str], index: int, source_name: str
+    ) -> Optional[int]:
+        say = parse_say_statement(lines, index)
+        if say is None:
+            return None
+
+        line_number = index + 1
+        event = self._ensure_event()
+        if say.is_extend:
+            self._extend_previous_line(
+                event,
+                source_name,
+                line_number,
+                say.text,
+                say.leading_space,
+                say.trailing_space,
+            )
+        else:
+            self._append_line(
+                event,
+                source_name,
+                line_number,
+                say.text,
+                say.speaker,
+                say.attributes,
+                speaker_is_name=say.speaker_is_name,
+                trailing_space=say.trailing_space,
+            )
+        if not say.line_offset:
+            return None
+
+        self._warn(
+            source_name,
+            line_number,
+            "multi-line say strings are extracted, but source line references point to their opening line",
+        )
+        return index + say.line_offset
+
     def _parse_source(self, source_name: str, text: str) -> None:
         lines = text.splitlines()
         opaque_indent: Optional[int] = None
         multiline_end = -1
-        if self.branch_emotion_states:
-            self.visible_emotions.clear()
-            self.branch_emotion_states.clear()
+        self.emotion_state.discard_unfinished_source_branches()
         for index, raw_line in enumerate(lines):
             if index <= multiline_end:
                 continue
@@ -316,7 +392,7 @@ class _Parser:
                 if indent > opaque_indent:
                     continue
                 opaque_indent = None
-            if _OPAQUE_BLOCK_RE.match(stripped):
+            if is_opaque_block_start(stripped):
                 opaque_indent = indent
                 continue
 
@@ -327,131 +403,52 @@ class _Parser:
                 )
                 continue
 
-            label_match = _LABEL_RE.match(raw_line)
-            if label_match:
+            label = parse_label(raw_line)
+            if label is not None:
                 if self.current_event is not None:
                     self.events.append(self.current_event)
-                self.current_event = self._new_event(label_match.group(1))
+                self.current_event = self._new_event(label)
                 self.menu_indents.clear()
                 continue
 
             while self.menu_indents and indent <= self.menu_indents[-1]:
                 self.menu_indents.pop()
 
-            is_menu_choice = bool(
-                self.menu_indents
-                and indent > self.menu_indents[-1]
-                and stripped.endswith(":")
-                and (
-                    stripped.startswith(("'", '"'))
-                    or re.match(r"^\w+\s+['\"]", stripped)
-                )
+            menu_choice = is_menu_choice(
+                stripped, indent, self.menu_indents
             )
             is_alternative = bool(
-                _ALTERNATIVE_BRANCH_RE.match(stripped) or is_menu_choice
+                is_alternative_branch(stripped) or menu_choice
             )
             alternative_baseline, alternative_changes = (
-                self._close_branch_emotion_states(
+                self.emotion_state.close_at(
                     indent, alternative=is_alternative
                 )
             )
 
-            if re.match(r"menu\s*:", stripped):
-                self._warn(
-                    source_name, index + 1,
-                    "menu branches are not executed; their dialogue is collected in source order",
-                )
-                self.menu_indents.append(indent)
-                self._begin_branch_emotion_state(indent)
-                continue
-            if is_menu_choice:
-                self._begin_branch_emotion_state(
-                    indent, alternative_baseline, alternative_changes
-                )
+            if self._handle_control_flow(
+                source_name,
+                index + 1,
+                stripped,
+                indent,
+                menu_choice,
+                alternative_baseline,
+                alternative_changes,
+            ):
                 continue
 
-            if _FLOW_WARNING_RE.match(stripped):
-                self._warn(
-                    source_name, index + 1,
-                    "control flow is not executed; extraction follows source order",
-                )
-                if _BRANCH_BLOCK_RE.match(stripped):
-                    self._begin_branch_emotion_state(
-                        indent, alternative_baseline, alternative_changes
-                    )
-                else:
-                    self._mark_branch_emotions_changed()
-                    self.visible_emotions.clear()
-
-            scene_match = re.match(r"scene(?:\s+(.*?))?\s*$", stripped)
-            if scene_match:
-                image_spec = (scene_match.group(1) or "").strip()
-                image_spec = re.split(r"\s+(?:onlayer|at|with)\b", image_spec, maxsplit=1)[0].strip()
-                self._set_scene(self._ensure_event(), image_spec or None)
+            if self._handle_scene(stripped):
                 continue
 
-            show_match = re.match(r"show\s+([A-Za-z_]\w*)(.*)$", stripped)
-            if show_match and show_match.group(1) not in {"screen", "expression"}:
-                tag, suffix = show_match.groups()
-                info = self._character_for_tag(tag)
-                if info is None:
-                    continue
-                event = self._ensure_event()
-                if info.entry.id not in event.characters:
-                    event.characters.append(info.entry.id)
-                self._mark_branch_emotions_changed(info.entry.id)
-                expression = re.split(r"\s+(?:at|onlayer|as|with)\b", suffix, maxsplit=1)[0]
-                emotion = next(
-                    (
-                        self.expression_map[token.lower()]
-                        for token in expression.split()
-                        if token.lower() in self.expression_map
-                    ),
-                    None,
-                )
-                if emotion:
-                    self.visible_emotions[info.entry.id] = emotion
-                else:
-                    self.visible_emotions.pop(info.entry.id, None)
+            if self._handle_show(stripped):
                 continue
 
-            hide_match = re.match(r"hide\s+([A-Za-z_]\w*)", stripped)
-            if hide_match:
-                info = self.characters.by_tag.get(hide_match.group(1).lower())
-                if info:
-                    self._mark_branch_emotions_changed(info.entry.id)
-                    self.visible_emotions.pop(info.entry.id, None)
+            if self._handle_hide(stripped):
                 continue
 
-            say = parse_say_statement(lines, index)
-            if say is not None:
-                event = self._ensure_event()
-                if say.is_extend:
-                    self._extend_previous_line(
-                        event,
-                        source_name,
-                        index + 1,
-                        say.text,
-                        say.leading_space,
-                        say.trailing_space,
-                    )
-                else:
-                    self._append_line(
-                        event,
-                        source_name,
-                        index + 1,
-                        say.text,
-                        say.speaker,
-                        say.attributes,
-                        speaker_is_name=say.speaker_is_name,
-                        trailing_space=say.trailing_space,
-                    )
-                if say.line_offset:
-                    self._warn(
-                        source_name, index + 1,
-                        "multi-line say strings are extracted, but source line references point to their opening line",
-                    )
-                    multiline_end = index + say.line_offset
+            multiline_source_end = self._handle_say(lines, index, source_name)
+            if multiline_source_end is not None:
+                multiline_end = multiline_source_end
 
     def parse(self) -> VNScript:
         self.register_characters()
