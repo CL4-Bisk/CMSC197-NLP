@@ -76,10 +76,14 @@ Pipeline 2 statically extracts reference VNScript JSON from plain-text Ren'Py
 # Extract from a single .rpy file
 python main.py --pipeline 2 path/to/script.rpy
 
-# Extract from a folder of .rpy files (searched recursively)
+# Extract a folder recursively; each source gets a separate JSON file under
+# data/output/pipeline2_vn/<folder-name>/, preserving nested paths
 python main.py --pipeline 2 path/to/vn_scripts/
 
-# Specify output file
+# Use a custom output directory for a folder
+python main.py --pipeline 2 path/to/vn_scripts/ -o output/ground_truth/
+
+# Specify output file for a single source
 python main.py --pipeline 2 path/to/script.rpy -o output/ground_truth.json
 ```
 

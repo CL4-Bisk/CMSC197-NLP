@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+import main as cli
 from main import write_vnscript
 from src.extractor.renpy_parser import (
     RenPySyntaxWarning,
@@ -538,6 +539,64 @@ def test_folder_input_is_naturally_sorted_and_source_paths_are_relative(tmp_path
 
     assert [event.label for event in script.events] == ["two", "ten"]
     assert script.events[0].scenarios[0].lines[0].source_ref.file == "chapter_2.rpy"
+
+
+def test_pipeline2_cli_writes_one_json_per_rpy_with_relative_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    source_dir = tmp_path / "source"
+    first_source = source_dir / "chapter_1" / "script.rpy"
+    second_source = source_dir / "chapter_2" / "script.rpy"
+    first_source.parent.mkdir(parents=True)
+    second_source.parent.mkdir(parents=True)
+    first_source.write_text('label first:\n    "First."\n', encoding="utf-8")
+    second_source.write_text('label second:\n    "Second."\n', encoding="utf-8")
+    output_dir = tmp_path / "output"
+    monkeypatch.setattr(
+        "sys.argv",
+        ["main.py", "--pipeline", "2", str(source_dir), "-o", str(output_dir)],
+    )
+
+    cli.main()
+
+    first_output = output_dir / "chapter_1" / "script.json"
+    second_output = output_dir / "chapter_2" / "script.json"
+    first_data = json.loads(first_output.read_text(encoding="utf-8"))
+    second_data = json.loads(second_output.read_text(encoding="utf-8"))
+    first_label = first_data["events"][0]["label"]
+    second_label = second_data["events"][0]["label"]
+    assert first_label == "first"
+    assert second_label == "second"
+
+
+def test_pipeline2_cli_folder_defaults_to_run_script_output_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    project_dir = tmp_path / "project"
+    source_dir = tmp_path / "MyStory"
+    source_dir.mkdir()
+    (source_dir / "opening.rpy").write_text(
+        'label start:\n    "Hello."\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(cli, "__file__", str(project_dir / "main.py"))
+    monkeypatch.setattr(
+        "sys.argv",
+        ["main.py", "--pipeline", "2", str(source_dir)],
+    )
+
+    cli.main()
+
+    output_path = (
+        project_dir
+        / "data"
+        / "output"
+        / "pipeline2_vn"
+        / "MyStory"
+        / "opening.json"
+    )
+    output_data = json.loads(output_path.read_text(encoding="utf-8"))
+    event_label = output_data["events"][0]["label"]
+    assert event_label == "start"
 
 
 def test_rejects_non_rpy_file(tmp_path: Path):
