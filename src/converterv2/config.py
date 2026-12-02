@@ -98,11 +98,58 @@ class BeatsConfig:
 
 
 @dataclass(frozen=True)
+class MentionLinkingConfig:
+    min_match_score: int = 8
+    context_weights: "ContextWeights" = field(default_factory=lambda: ContextWeights())
+
+
+@dataclass(frozen=True)
+class ContextWeights:
+    quoted_dialogue: int = 10
+    italic_thought: int = 8
+    narration: int = 0
+    scare_quote: int = -5
+    near_attribution_tag: int = 5
+
+
+@dataclass(frozen=True)
+class SettingConfig:
+    method: Literal["rules", "embedding", "hybrid"] = "hybrid"
+    embedding_threshold: float = 0.65
+    keyword_dict_path: str = "auto"
+    inherit: bool = True
+    reset_on_scene_break: bool = True
+
+
+@dataclass(frozen=True)
+class TimeConfig:
+    method: Literal["rules", "dateparser"] = "rules"
+    inherit: bool = True
+    reset_on_scene_break: bool = True
+
+
+@dataclass(frozen=True)
+class POVConfig:
+    track_explicit: bool = True
+    track_dialogue_speaker: bool = True
+
+
+@dataclass(frozen=True)
+class CuesConfig:
+    """Stage 3: Cue annotation configuration."""
+    mention_linking: MentionLinkingConfig = field(default_factory=MentionLinkingConfig)
+    setting: SettingConfig = field(default_factory=SettingConfig)
+    time: TimeConfig = field(default_factory=TimeConfig)
+    pov: POVConfig = field(default_factory=POVConfig)
+
+
+@dataclass(frozen=True)
 class PipelineConfig:
     """Top-level pipeline configuration."""
     preprocess: PreprocessConfig = field(default_factory=PreprocessConfig)
     characters: CharacterConfig = field(default_factory=CharacterConfig)
     beats: BeatsConfig = field(default_factory=BeatsConfig)
+    cues: CuesConfig = field(default_factory=CuesConfig)
 
     # Runtime
     source_path: str = ""
@@ -183,6 +230,50 @@ def _build_beats_config(cfg: dict) -> BeatsConfig:
         max_attribution_distance=cfg.get("max_attribution_distance", 200),
         scare_quote_threshold=cfg.get("scare_quote_threshold", 4),
         scare_quote_max_tag_distance=cfg.get("scare_quote_max_tag_distance", 200),
+    )
+
+
+def _build_cues_config(cfg: dict) -> CuesConfig:
+    ml_cfg = cfg.get("mention_linking", {})
+    ctx_weights = ml_cfg.get("context_weights", {})
+    mention_linking = MentionLinkingConfig(
+        min_match_score=ml_cfg.get("min_match_score", 8),
+        context_weights=ContextWeights(
+            quoted_dialogue=ctx_weights.get("quoted_dialogue", 10),
+            italic_thought=ctx_weights.get("italic_thought", 8),
+            narration=ctx_weights.get("narration", 0),
+            scare_quote=ctx_weights.get("scare_quote", -5),
+            near_attribution_tag=ctx_weights.get("near_attribution_tag", 5),
+        ),
+    )
+
+    setting_cfg = cfg.get("setting", {})
+    setting = SettingConfig(
+        method=setting_cfg.get("method", "hybrid"),
+        embedding_threshold=setting_cfg.get("embedding_threshold", 0.65),
+        keyword_dict_path=setting_cfg.get("keyword_dict_path", "auto"),
+        inherit=setting_cfg.get("inherit", True),
+        reset_on_scene_break=setting_cfg.get("reset_on_scene_break", True),
+    )
+
+    time_cfg = cfg.get("time", {})
+    time_config = TimeConfig(
+        method=time_cfg.get("method", "rules"),
+        inherit=time_cfg.get("inherit", True),
+        reset_on_scene_break=time_cfg.get("reset_on_scene_break", True),
+    )
+
+    pov_cfg = cfg.get("pov", {})
+    pov = POVConfig(
+        track_explicit=pov_cfg.get("track_explicit", True),
+        track_dialogue_speaker=pov_cfg.get("track_dialogue_speaker", True),
+    )
+
+    return CuesConfig(
+        mention_linking=mention_linking,
+        setting=setting,
+        time=time_config,
+        pov=pov,
     )
 
 

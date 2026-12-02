@@ -127,3 +127,15 @@ class RawLine:
     tag_of: Optional[int] = None         # Index of attribution tag line
 
 
+@dataclass
+class CuedLine:
+    """Corpus C line (Stage 3 output)."""
+    raw_line: RawLine
+    mentions: list[Mention] = field(default_factory=list)
+    loc_cue: Optional[str] = None
+    time_cue: Optional[TimeOfDay] = None
+    time_inherited: bool = False
+    loc_inherited: bool = False
+    pov_character: Optional[str] = None  # Character ID from explicit POV (italic/monologue)
+
+
