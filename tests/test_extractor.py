@@ -107,6 +107,20 @@ label start:
     ]
 
 
+def test_say_attributes_allow_renpy_pause_tags_in_text():
+    source = '''define lord = Character("Lord", image="lord")
+label start:
+    lord happy "And now...{w=1} it’s yours to claim."
+'''
+
+    script = parse_renpy_text(source)
+    line = script.events[0].scenarios[0].lines[0]
+
+    assert line.text == "And now... it’s yours to claim."
+    assert line.speaker == script.characters[0].id
+    assert [emotion.label for emotion in line.emotions] == ["joy"]
+
+
 def test_character_definitions_with_display_interpolation_and_narrator_say():
     source = r'''define marion = Character("Marion [marion_surname]", what_prefix="\"", what_suffix="\"", who_alt="Marion says, ")
 define narrator = Character(None)

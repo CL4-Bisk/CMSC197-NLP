@@ -93,11 +93,11 @@ def parse_say_statement(
     if not speaker_match:
         return None
     speaker, remainder = speaker_match.groups()
-    if speaker.lower() in _SAY_KEYWORDS or "=" in remainder:
+    if speaker.lower() in _SAY_KEYWORDS:
         return None
 
     string_start = _first_string_start(remainder)
-    if string_start is None:
+    if string_start is None or "=" in remainder[:string_start]:
         return None
     source = remainder + (
         "\n" + "\n".join(lines[index + 1:]) if index + 1 < len(lines) else ""
