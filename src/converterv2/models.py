@@ -58,3 +58,52 @@ class PreprocessResult:
     drop_log: list[DropLogEntry]
 
 
+# --------------------------------------------------------------------------- #
+# Stage 1: Character Models
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class Mention:
+    """A character mention in the text."""
+    text: str                      # Surface form: "Young Master Lin"
+    chapter: int
+    paragraph: int
+    line_idx: int                  # Index in the RawLine list (0 for Stage 1)
+    char_start: int
+    char_end: int
+    is_pronoun: bool = False       # True for "he"/"she"/"they"/"him"/"her"
+    resolved_to: str | None = None # Character.id if pronoun resolved
+
+
+@dataclass
+class Character:
+    """Internal character representation."""
+    id: str                                    # Stable: hash(canonical_name)[:8]
+    canonical_name: str                        # Title-stripped, most frequent: "Lin Feng"
+    display_name: str                          # For UI: "Lin Feng" or "???"
+    speaker_label: str                         # For script: "Lin Feng" / "???" / "the elder"
+    aliases: list[str] = field(default_factory=list)  # Surface forms only (no pronouns)
+    kind: str = "named"                        # "named" | "role" | "narrator"
+    mentions: list[Mention] = field(default_factory=list)
+    first_person: bool = False                 # True for "I" narrator
+
+    def add_mention(self, mention: Mention) -> None:
+        self.mentions.append(mention)
+        if mention.text not in self.aliases and not mention.is_pronoun:
+            self.aliases.append(mention.text)
+
+    def mention_count(self) -> int:
+        return len([m for m in self.mentions if not m.is_pronoun])
+
+    def pronoun_count(self) -> int:
+        return len([m for m in self.mentions if m.is_pronoun])
+
+
+@dataclass
+class CharacterInventory:
+    characters: list[Character]
+    narrator_id: Optional[str]
+    registry: dict[str, Character]             # alias_lower → Character
+    mention_index: list[Mention]               # All mentions, sorted by chapter/para/offset
+
+

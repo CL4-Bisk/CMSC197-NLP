@@ -12,6 +12,47 @@ import yaml
 
 
 # --------------------------------------------------------------------------- #
+# Default Constants
+# --------------------------------------------------------------------------- #
+
+# Default title prefixes (xianxia/xuanhuan + general) — WITHOUT periods
+DEFAULT_TITLE_PREFIXES: tuple[str, ...] = (
+    # Compound prefixes (checked first, longest match wins)
+    "young master", "senior brother", "junior brother", "senior sister", "junior sister",
+    "sect master", "patriarch", "matriarch", "daoist master",
+    # Cultivation titles
+    "senior", "elder", "master", "lord", "lady",
+    "prince", "princess", "emperor", "empress", "general", "commander",
+    "ancestor", "daoist", "venerable", "reverend", "sage", "immortal", "cultivator",
+    # Family/relation
+    "brother", "sister", "uncle", "aunt", "grandfather", "grandmother",
+    "father", "mother", "son", "daughter", "cousin",
+    # Generic
+    "mr", "mrs", "ms", "dr", "prof", "sir", "madam",
+    # Japanese honorifics
+    "san", "kun", "chan", "senpai", "sensei", "sama", "dono",
+    "nii-san", "nee-san", "oniisan", "oneesan", "oniichan", "oneechan",
+    "ojiisan", "obaasan", "ojisan", "obasan",
+    # Korean honorifics
+    "ssi", "nim", "gun", "yang",
+    "oppa", "unnie", "hyung", "noona", "sunbae", "hubae",
+    "ajusshi", "ajumma", "halabeoji", "halmeoni",
+)
+
+# Title prefixes WITH periods for stripping
+TITLE_PREFIXES_WITH_PERIODS = DEFAULT_TITLE_PREFIXES + (
+    "dr.", "mr.", "mrs.", "ms.", "prof.", "rev.", "fr.", "sr.", "br.",
+)
+
+# Role patterns
+DEFAULT_ROLE_PATTERNS = (
+    r"\bthe\s+(elder|master|patriarch|matriarch|senior|junior|ancestor|daoist|venerable|reverend|sage|immortal|cultivator|lord|lady|prince|princess|emperor|empress|general|commander|sect\s+master|guard|servant|maid|butler|steward|deacon|protector|enforcer|elder|disciple|student|apprentice)\b",
+    r"\ba\s+(guard|servant|maid|butler|steward|deacon|protector|enforcer|elder|disciple|student|apprentice|warrior|soldier|knight|mage|priest|healer|assassin|thief|merchant|scholar|farmer|hunter)\b",
+    r"\b(sect\s+master|clan\s+leader|family\s+head|tribe\s+chief|alliance\s+leader)\b",
+)
+
+
+# --------------------------------------------------------------------------- #
 # Stage Configs (typed, frozen)
 # --------------------------------------------------------------------------- #
 
@@ -30,14 +71,52 @@ class PreprocessConfig:
 
 
 @dataclass(frozen=True)
+class CharacterConfig:
+    ner_model: Literal["spacy_sm", "spacy_trf", "flair"] = "spacy_sm"
+    coref_model: Literal["fastcoref", "lingmess", "none"] = "fastcoref"
+    fuzzy_threshold: int = 85
+    title_prefixes: tuple[str, ...] = TITLE_PREFIXES_WITH_PERIODS
+    min_mentions_for_character: int = 2
+    role_patterns: tuple[str, ...] = DEFAULT_ROLE_PATTERNS
+    narrator_detection: bool = True
+    narrator_min_consistency: float = 0.8
+
+
+@dataclass(frozen=True)
 class PipelineConfig:
     """Top-level pipeline configuration."""
     preprocess: PreprocessConfig = field(default_factory=PreprocessConfig)
+    characters: CharacterConfig = field(default_factory=CharacterConfig)
 
     # Runtime
     source_path: str = ""
     is_text: bool = False
     output_path: Optional[str] = None
+
+
+# --------------------------------------------------------------------------- #
+# Default Title Prefixes (xianxia/xuanhuan + general)
+# --------------------------------------------------------------------------- #
+
+DEFAULT_TITLE_PREFIXES: tuple[str, ...] = (
+    # Compound prefixes (checked first, longest match wins)
+    "young master", "senior brother", "junior brother", "senior sister", "junior sister",
+    "sect master", "patriarch", "matriarch", "daoist master",
+    # Cultivation titles
+    "senior", "elder", "master", "lord", "lady",
+    "prince", "princess", "emperor", "empress", "general", "commander",
+    "ancestor", "daoist", "venerable", "reverend", "sage", "immortal", "cultivator",
+    # Family/relation
+    "brother", "sister", "uncle", "aunt", "grandfather", "grandmother",
+    "father", "mother", "son", "daughter", "cousin",
+    # Generic
+    "mr", "mrs", "ms", "dr", "prof", "sir", "madam",
+)
+
+# Title prefixes WITH periods for stripping
+TITLE_PREFIXES_WITH_PERIODS = DEFAULT_TITLE_PREFIXES + (
+    "dr.", "mr.", "mrs.", "ms.", "prof.", "rev.", "fr.", "sr.", "br.",
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -87,6 +166,7 @@ def merge_config(base: PipelineConfig, overrides: dict) -> PipelineConfig:
     """Merge override dict into base config (for CLI/env overrides)."""
     return PipelineConfig(
         preprocess=_merge_dataclass(base.preprocess, overrides.get("preprocess", {})),
+        characters=_merge_dataclass(base.characters, overrides.get("characters", {})),
     )
 
 
