@@ -1,4 +1,4 @@
-"""Pipeline 1 v2, Stage 2: Line Splitting (Corpus B).
+"""Pipeline 1 v2, Stage 2: Line Splitting / Boundary Detection (Corpus B).
 
 Splits paragraphs at quote boundaries, then by sentence.
 Groups quotes with attribution tags (group_id, tag_of).
@@ -10,14 +10,14 @@ import re
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
-from src.converterv2.config import BeatsConfig, load_config
-from src.converterv2.models import Chapter, Paragraph, PreprocessResult, RawLine
-from src.converterv2.attribution_verbs import (
+from src.converterv2.config import BoundaryConfig
+from src.converterv2.constants import (
     AttributionVerbConfig,
     build_verb_config,
     make_attribution_regex,
     is_attribution_context,
 )
+from src.converterv2.models import Chapter, Paragraph, PreprocessResult, RawLine
 
 # --------------------------------------------------------------------------- #
 # Internal data structures
@@ -126,10 +126,26 @@ def _split_sentences(text: str, splitter_type: Literal["spacy", "pysbd"]) -> lis
 # Quote Detection
 # --------------------------------------------------------------------------- #
 
-def _find_quote_spans(paragraph: str, quote_pairs: dict[str, str]) -> list[QuoteSpan]:
-    """Find all quoted spans in a paragraph, handling nesting."""
+def _find_quote_spans(
+    paragraph: str,
+    quote_pairs: dict[str, str],
+    carryover_stack: list[tuple[str, int]] | None = None,
+) -> list[QuoteSpan] | tuple[list[QuoteSpan], list[tuple[str, int]]]:
+    """
+    Find all quoted spans in a paragraph, handling nesting.
+
+    Args:
+        paragraph: Text to process
+        quote_pairs: Mapping of opening -> closing quote chars
+        carryover_stack: Unclosed quotes from previous paragraph (list of (closer, start_offset_in_paragraph))
+
+    Returns:
+        If carryover_stack is None: list[QuoteSpan] (backward compatible)
+        If carryover_stack is provided: (spans, new_carryover_stack) - spans found, and unclosed quotes to carry forward
+    """
     spans: list[QuoteSpan] = []
-    stack: list[tuple[str, int]] = []  # (closer, start_pos)
+    # Start with carryover stack; offsets are relative to this paragraph (negative = previous paras)
+    stack: list[tuple[str, int]] = list(carryover_stack) if carryover_stack else []
     i = 0
     n = len(paragraph)
 
@@ -142,12 +158,12 @@ def _find_quote_spans(paragraph: str, quote_pairs: dict[str, str]) -> list[Quote
         elif stack and ch == stack[-1][0]:
             # Closing quote
             closer, start = stack.pop()
-            opener = paragraph[start]
-            quoted_text = paragraph[start + 1:i]
+            opener = paragraph[start] if start >= 0 else "?"  # start < 0 means from previous para
+            quoted_text = paragraph[start + 1:i] if start >= 0 else paragraph[:i]
             spans.append(QuoteSpan(
                 text=quoted_text,
                 quoted=True,
-                start=start,
+                start=max(0, start),
                 end=i + 1,
                 opener=opener,
                 closer=closer,
@@ -157,26 +173,47 @@ def _find_quote_spans(paragraph: str, quote_pairs: dict[str, str]) -> list[Quote
         else:
             i += 1
 
-    # Unclosed quotes run to end of paragraph
+    # Unclosed quotes carry forward to next paragraph
+    new_carryover: list[tuple[str, int]] = []
     for closer, start in stack:
-        opener = paragraph[start]
-        quoted_text = paragraph[start + 1:]
-        spans.append(QuoteSpan(
-            text=quoted_text,
-            quoted=True,
-            start=start,
-            end=n,
-            opener=opener,
-            closer=closer,
-            depth=len(stack),
-        ))
+        if start >= 0:
+            # Opened in this paragraph
+            opener = paragraph[start]
+            quoted_text = paragraph[start + 1:]
+            spans.append(QuoteSpan(
+                text=quoted_text,
+                quoted=True,
+                start=start,
+                end=n,
+                opener=opener,
+                closer=closer,
+                depth=len(stack),
+            ))
+            # Carry forward with offset relative to next paragraph (negative)
+            new_carryover.append((closer, -(n - start)))
+        else:
+            # Already carried from previous paragraph - continue carrying
+            opener = "?"  # We don't have the original opener
+            spans.append(QuoteSpan(
+                text=paragraph,
+                quoted=True,
+                start=0,
+                end=n,
+                opener=opener,
+                closer=closer,
+                depth=len(stack),
+            ))
+            # Carry forward with updated negative offset
+            new_carryover.append((closer, start - n))
 
     # Sort by start position
     spans.sort(key=lambda s: s.start)
-    return spans
+    if carryover_stack is None:
+        return spans  # Backward compatible: return just the list
+    return spans, new_carryover
 
 
-def _merge_overlapping_spans(spans: list[QuoteSpan]) -> list[QuoteSpan]:
+def _merge_overlapping_spans(spans: list[QuoteSpan], paragraph: str) -> list[QuoteSpan]:
     """Merge overlapping/nested spans, keeping outermost."""
     if not spans:
         return []
@@ -186,7 +223,7 @@ def _merge_overlapping_spans(spans: list[QuoteSpan]) -> list[QuoteSpan]:
         if span.start <= last.end:
             # Overlapping/nested - extend last
             merged[-1] = QuoteSpan(
-                text=paragraph[last.start:span.end],  # will be fixed below
+                text=paragraph[last.start:span.end],
                 quoted=True,
                 start=last.start,
                 end=max(last.end, span.end),
@@ -288,7 +325,8 @@ def _is_scare_quote(
     paragraph: str,
     italic_mask: list[bool],
     attribution_tags: list[TagSpan],
-    config: BeatsConfig,
+    config: BoundaryConfig,
+    all_quote_spans: list[QuoteSpan] | None = None,
 ) -> bool:
     """Score-based scare quote detection."""
     score = 0
@@ -301,7 +339,41 @@ def _is_scare_quote(
         for tag in attribution_tags
     )
     if _is_legitimate_short_dialogue(text, has_nearby_tag):
-        return False
+        # But NOT legitimate if it's an inline quote within narration
+        # (has non-quote text both before and after in same paragraph)
+        if all_quote_spans is not None:
+            # Find this span's index
+            idx = None
+            for i, qs in enumerate(all_quote_spans):
+                if qs.start == quote_span.start and qs.end == quote_span.end:
+                    idx = i
+                    break
+            if idx is not None:
+                # Check for narration text between this quote and adjacent quotes
+                before_text = ""
+                after_text = ""
+                if idx > 0:
+                    before_text = paragraph[all_quote_spans[idx - 1].end:quote_span.start].strip()
+                elif quote_span.start > 0:
+                    before_text = paragraph[:quote_span.start].strip()
+
+                if idx < len(all_quote_spans) - 1:
+                    after_text = paragraph[quote_span.end:all_quote_spans[idx + 1].start].strip()
+                elif quote_span.end < len(paragraph):
+                    after_text = paragraph[quote_span.end:].strip()
+
+                # If there's narration text on BOTH sides (even short like " or "),
+                # and this is a short dialogue particle, it's inline narration
+                if before_text and after_text:
+                    # Additional check: the surrounding text should look like narration
+                    # (not attribution tags like "he said")
+                    combined = before_text + " " + after_text
+                    if not re.search(r'\b(?:said|asked|replied|whispered|shouted|muttered|called)\b', combined, re.I):
+                        pass  # Fall through to scare quote scoring (treat as inline/scare)
+                else:
+                    return False  # Legitimate dialogue - early exit
+        else:
+            return False
 
     # 1. Single word or very short (only if NOT legitimate dialogue)
     if len(words) <= 1:
@@ -420,6 +492,28 @@ def _find_attribution_tags(
                         is_internal=True,
                     ))
 
+    # Check for colon attribution (Name: "dialogue")
+    # Pattern: word(s) followed by colon, immediately before quote
+    colon_pattern = re.compile(r'(\b[\w\s\-\']+\w)\s*:\s*$')
+    for qspan in quote_spans:
+        if qspan.depth > 1:
+            continue
+        # Check text immediately before quote for colon pattern
+        pre_start = max(0, qspan.start - 100)
+        pre_text = paragraph[pre_start:qspan.start]
+        # Look for colon at end of pre_text
+        match = colon_pattern.search(pre_text.rstrip())
+        if match:
+            abs_start = pre_start + match.start()
+            abs_end = pre_start + match.end()
+            tags.append(TagSpan(
+                text=paragraph[abs_start:abs_end].strip(),
+                start=abs_start,
+                end=abs_end,
+                verb="colon",
+                is_pre=True,
+            ))
+
     return tags
 
 
@@ -482,22 +576,26 @@ def _build_fragments(
         if qspan.quoted and _is_scare_quote(qspan, paragraph, italic_mask, attribution_tags, type('Config', (), {
             'scare_quote_threshold': scare_quote_threshold,
             'scare_quote_max_tag_distance': max_group_distance,
-        })()):
+        })(), all_quote_spans=quote_spans):
             scare_spans.add(i)
 
     # Build regions: alternating non-quote / quote
-    # Each region: (text, quoted, scare, quote_idx, char_start, char_end)
+    # Each region: (text, quoted, is_scare_quote, quote_idx, char_start, char_end)
     regions: list[tuple[str, bool, bool, int, int, int]] = []
     last_end = 0
     for i, qspan in enumerate(quote_spans):
+        is_scare = i in scare_spans
+
         # Non-quote region before this quote
         if qspan.start > last_end:
             text = paragraph[last_end:qspan.start]
             regions.append((text, False, False, -1, last_end, qspan.start))
+
         # Quote region - use inner text (without quote marks)
-        is_scare = i in scare_spans
+        # For scare quotes: keep as separate region with is_scare_quote=True
         regions.append((qspan.text, True, is_scare, i, qspan.start + 1, qspan.end - 1))
         last_end = qspan.end
+
     if last_end < len(paragraph):
         text = paragraph[last_end:]
         regions.append((text, False, False, -1, last_end, len(paragraph)))
@@ -537,30 +635,103 @@ def _build_fragments(
                         is_attr_seg = True
                         break
 
-            # Then split by sentence
-            sentences = _split_sentences(seg_text, splitter_type)
-            for sent_text, s_start, s_end in sentences:
-                abs_start = seg_start + s_start
-                abs_end = seg_start + s_end
-
-                # Check if this sentence CONTAINS an attribution tag
-                is_attribution = False
+            # For quoted dialogue: keep as ONE line unless there's an internal attribution tag
+            # For narration/other: split by sentence
+            if quoted and not scare:
+                # Check if there's an internal attribution tag in this segment
+                has_internal_tag = False
+                internal_tag_pos = None
                 if is_attr_seg:
                     for tag in attribution_tags:
-                        if tag.start >= abs_start and tag.end <= abs_end:
-                            is_attribution = True
+                        if tag.is_internal and tag.start >= seg_start and tag.end <= seg_end:
+                            has_internal_tag = True
+                            internal_tag_pos = (tag.start, tag.end)
                             break
 
-                fragments.append(_LineFragment(
-                    text=sent_text,
-                    quoted=quoted and not scare,
-                    italic=seg_italic,
-                    char_start=abs_start,
-                    char_end=abs_end,
-                    scare_quote=scare,
-                    scene_break_before=scene_break_before and region_idx == 0 and len(fragments) == 0,
-                    is_attribution=is_attribution,
-                ))
+                if has_internal_tag and internal_tag_pos:
+                    # Split at the internal tag: quote_part1 + tag + quote_part2
+                    tag_start_rel = internal_tag_pos[0] - seg_start
+                    tag_end_rel = internal_tag_pos[1] - seg_start
+
+                    # Part before tag
+                    if tag_start_rel > 0:
+                        part_text = seg_text[:tag_start_rel].strip()
+                        if part_text:
+                            fragments.append(_LineFragment(
+                                text=part_text,
+                                quoted=True,
+                                italic=seg_italic,
+                                char_start=seg_start,
+                                char_end=internal_tag_pos[0],
+                                scare_quote=False,
+                                scene_break_before=scene_break_before and region_idx == 0 and len(fragments) == 0,
+                                is_attribution=False,
+                            ))
+
+                    # The attribution tag itself
+                    tag_text = seg_text[tag_start_rel:tag_end_rel].strip()
+                    fragments.append(_LineFragment(
+                        text=tag_text,
+                        quoted=False,
+                        italic=seg_italic,
+                        char_start=internal_tag_pos[0],
+                        char_end=internal_tag_pos[1],
+                        scare_quote=False,
+                        scene_break_before=False,
+                        is_attribution=True,
+                    ))
+
+                    # Part after tag
+                    if tag_end_rel < len(seg_text):
+                        part_text = seg_text[tag_end_rel:].strip()
+                        if part_text:
+                            fragments.append(_LineFragment(
+                                text=part_text,
+                                quoted=True,
+                                italic=seg_italic,
+                                char_start=internal_tag_pos[1],
+                                char_end=seg_end,
+                                scare_quote=False,
+                                scene_break_before=False,
+                                is_attribution=False,
+                            ))
+                else:
+                    # No internal tag - keep entire quoted segment as ONE line
+                    fragments.append(_LineFragment(
+                        text=seg_text,
+                        quoted=True,
+                        italic=seg_italic,
+                        char_start=seg_start,
+                        char_end=seg_end,
+                        scare_quote=False,
+                        scene_break_before=scene_break_before and region_idx == 0 and len(fragments) == 0,
+                        is_attribution=False,
+                    ))
+            else:
+                # Narration/scare quote: split by sentence
+                sentences = _split_sentences(seg_text, splitter_type)
+                for sent_text, s_start, s_end in sentences:
+                    abs_start = seg_start + s_start
+                    abs_end = seg_start + s_end
+
+                    # Check if this sentence CONTAINS an attribution tag
+                    is_attribution = False
+                    if is_attr_seg:
+                        for tag in attribution_tags:
+                            if tag.start >= abs_start and tag.end <= abs_end:
+                                is_attribution = True
+                                break
+
+                    fragments.append(_LineFragment(
+                        text=sent_text,
+                        quoted=quoted and not scare,
+                        italic=seg_italic,
+                        char_start=abs_start,
+                        char_end=abs_end,
+                        scare_quote=scare,
+                        scene_break_before=scene_break_before and region_idx == 0 and len(fragments) == 0,
+                        is_attribution=is_attribution,
+                    ))
 
     return fragments
 
@@ -569,8 +740,9 @@ def _assign_groups_and_tags(
     fragments: list[_LineFragment],
     attribution_tags: list[TagSpan],
     max_group_distance: int,
+    global_line_start: int = 0,
 ) -> None:
-    """Assign group_id and tag_of to fragments."""
+    """Assign group_id and tag_of (global line index) to fragments."""
     group_id = 0
     i = 0
     while i < len(fragments):
@@ -589,18 +761,23 @@ def _assign_groups_and_tags(
             group_id += 1
             current_group = group_id
 
-            # Find attribution tag for this quote
-            tag_idx = None
+            # Find the BEST attribution tag for this quote
+            # Prefer: post-tag immediately after, then pre-tag immediately before
+            best_tag_idx = None
+            best_distance = max_group_distance + 1
+
             for tag in attribution_tags:
-                # Tag immediately before or after this fragment
-                if abs(tag.start - frag.char_start) <= max_group_distance:
+                distance = abs(tag.start - frag.char_start)
+                if distance <= max_group_distance and distance < best_distance:
                     # Find the fragment index for this tag
                     for j, f in enumerate(fragments):
                         if f.char_start <= tag.start < f.char_end:
-                            tag_idx = j
+                            best_tag_idx = j
+                            best_distance = distance
                             break
-                    if tag_idx is not None:
-                        break
+
+            # Convert local tag_idx to global line index
+            global_tag_of = global_line_start + best_tag_idx if best_tag_idx is not None else None
 
             # Assign group to this and following fragments until next non-dialogue
             j = i
@@ -608,9 +785,9 @@ def _assign_groups_and_tags(
                 f = fragments[j]
                 if f.quoted and not f.scare_quote:
                     f.group_id = current_group
-                    f.tag_of = tag_idx
+                    f.tag_of = global_tag_of
                     j += 1
-                elif f.is_attribution and tag_idx is not None and j == tag_idx:
+                elif f.is_attribution and best_tag_idx is not None and j == best_tag_idx:
                     f.group_id = current_group
                     j += 1
                 else:
@@ -627,21 +804,30 @@ def _assign_groups_and_tags(
 # Main Pipeline
 # --------------------------------------------------------------------------- #
 
-def split_beats(
+def split_boundary(
     preprocess_result: PreprocessResult,
-    config: BeatsConfig | None = None,
+    config: BoundaryConfig | None = None,
 ) -> list[RawLine]:
     """Stage 2: Split paragraphs into lines with quote/attribution grouping."""
-    config = config or BeatsConfig()
+    config = config or BoundaryConfig()
     verb_config = build_verb_config(config.custom_attribution_verbs)
 
     all_lines: list[RawLine] = []
     line_counter = 0
 
     for chapter in preprocess_result.chapters:
+        # Carryover stack for unclosed quotes across paragraphs within this chapter
+        carryover_stack: list[tuple[str, int]] = []
+
         for paragraph in chapter.paragraphs:
-            # Find quote spans
-            quote_spans = _find_quote_spans(paragraph.text, config.quote_pairs)
+            # Find quote spans (with carryover from previous paragraph)
+            quote_spans, carryover_stack = _find_quote_spans(
+                paragraph.text, config.quote_pairs, carryover_stack
+            )
+
+            # Scene breaks reset quote carryover
+            if paragraph.scene_break_before:
+                carryover_stack = []
 
             # Find attribution tags
             attribution_tags = _find_attribution_tags(
@@ -665,8 +851,8 @@ def split_beats(
                 max_group_distance=config.max_attribution_distance,
             )
 
-            # Assign groups and tag references
-            _assign_groups_and_tags(fragments, attribution_tags, config.max_attribution_distance)
+            # Assign groups and tag references (pass global line start for correct tag_of)
+            _assign_groups_and_tags(fragments, attribution_tags, config.max_attribution_distance, line_counter)
 
             # Convert to RawLine
             for frag in fragments:
@@ -692,9 +878,9 @@ def split_beats(
 # Convenience
 # --------------------------------------------------------------------------- #
 
-def preprocess_to_beats(
+def preprocess_to_boundary(
     source: str,
-    config: BeatsConfig | None = None,
+    config: BoundaryConfig | None = None,
 ) -> tuple[PreprocessResult, list[RawLine]]:
     """Run Stage 0 + Stage 1 + Stage 2."""
     from src.converterv2.c0_preprocess import preprocess
@@ -702,7 +888,7 @@ def preprocess_to_beats(
 
     prep_result = preprocess(source, config.preprocess if config else None, is_text=True)
     inventory = build_inventory(prep_result, config.characters if config else CharacterConfig())
-    beats = split_beats(prep_result, config)
+    beats = split_boundary(prep_result, config)
     return prep_result, beats
 
 
@@ -719,7 +905,7 @@ if __name__ == "__main__":
     )
 
     prep = preprocess(text, is_text=True)
-    beats = split_beats(prep)
+    beats = split_boundary(prep)
 
     print(f"{len(beats)} lines:")
     for i, ln in enumerate(beats):

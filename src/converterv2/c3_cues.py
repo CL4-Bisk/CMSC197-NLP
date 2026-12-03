@@ -417,11 +417,11 @@ def preprocess_to_cues(
     """Run Stage 0 + Stage 1 + Stage 2 + Stage 3."""
     from src.converterv2.c0_preprocess import preprocess
     from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-    from src.converterv2.c2_beats import split_beats
+    from src.converterv2.c2_boundary import split_boundary
 
     prep_result = preprocess(source, config.preprocess if config else None, is_text=True)
     inventory = build_inventory(prep_result, config.characters if config else CharacterConfig())
-    beats = split_beats(prep_result, config.beats if config else None)
+    beats = split_boundary(prep_result, config.boundary if config else None)
     cues = annotate_cues(beats, inventory, config)
     return cues, inventory
 
@@ -430,7 +430,7 @@ if __name__ == "__main__":
     import sys
     from src.converterv2.c0_preprocess import preprocess
     from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-    from src.converterv2.c2_beats import split_beats, BeatsConfig
+    from src.converterv2.c2_boundary import split_boundary, BoundaryConfig
 
     text = sys.argv[1] if len(sys.argv) > 1 else (
         "Chapter 1\n\n"
@@ -444,7 +444,7 @@ if __name__ == "__main__":
 
     prep = preprocess(text, is_text=True)
     inv = build_inventory(prep, CharacterConfig(min_mentions_for_character=1))
-    beats = split_beats(prep)
+    beats = split_boundary(prep)
     cues = annotate_cues(beats, inv)
 
     print(f"Characters: {len(inv.characters)}")

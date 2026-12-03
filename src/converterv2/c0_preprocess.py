@@ -14,7 +14,12 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import unquote
 
-from src.converterv2.config import PreprocessConfig, _DOC_BOUNDARY
+from src.converterv2.config import PreprocessConfig
+from src.converterv2.constants import (
+    DOC_BOUNDARY as _DOC_BOUNDARY,
+    SCENE_BREAK_PATTERNS,
+    CHAPTER_HEADING_PATTERNS,
+)
 from src.converterv2.models import Chapter, Paragraph, DropLogEntry, PreprocessResult
 
 
@@ -27,9 +32,7 @@ _INVISIBLE = dict.fromkeys(map(ord, "​‌‍⁠﻿­"), None)
 # Scene breaks: repeated marker chars (3+), NOT single ellipsis ...
 # Matches: ***   * * *   ---   ###   ~~~   ◆◆◆   ◇◇◇   +++   ===
 # Does NOT match: ...   …   . . .   —
-_SCENE_BREAK_RE = re.compile(
-    r"^\s*(?:[*＊#~=\-–—•◆◇_+]\s*){3,}$"
-)
+_SCENE_BREAK_RE = re.compile("|".join(SCENE_BREAK_PATTERNS))
 
 # Promo detection: word boundaries + action context + length gate
 # Must contain a promo keyword AS A WHOLE WORD, and either:
@@ -66,11 +69,13 @@ _NUM_WORDS = (
     r"(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen"
     r"|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
 )
-_CHAPTER_RE = re.compile(
-    rf"^(?:chapter|chap\.?|ch\.?|episode|ep\.?)\s*(?:\d+(?:\.\d+)?|[ivxlcdm]+|{_NUM_WORDS})\b"
-    r"\s*(?:[:.\-–—)]\s*)?.*$",
+_SPECIAL_HEADING_RE = re.compile(
+    r"^(?:prologue|epilogue|interlude|prelude|afterword|foreword|extra|side story|omake)\b"
+    r"\s*(?:[:.\-–—]\s*.*)?$",
     re.I,
 )
+_CHAPTER_RE = re.compile("|".join(CHAPTER_HEADING_PATTERNS) + "|" + _SPECIAL_HEADING_RE.pattern, re.I)
+_HEADING_MAX_LEN = 120
 _SPECIAL_HEADING_RE = re.compile(
     r"^(?:prologue|epilogue|interlude|prelude|afterword|foreword|extra|side story|omake)\b"
     r"\s*(?:[:.\-–—]\s*.*)?$",

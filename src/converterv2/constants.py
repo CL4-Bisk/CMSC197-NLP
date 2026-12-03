@@ -1,0 +1,309 @@
+"""Shared constants for Pipeline 1 v2.
+
+Single source of truth for verb lists, patterns, and other reusable constants
+used across multiple stages.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Iterable
+
+
+# --------------------------------------------------------------------------- #
+# Attribution Verbs
+# --------------------------------------------------------------------------- #
+
+# Default attribution verbs (common in web novels)
+DEFAULT_ATTRIBUTION_VERBS: tuple[str, ...] = (
+    # Speech
+    "said", "asked", "replied", "answered", "responded",
+    "whispered", "murmured", "muttered", "hissed",
+    "shouted", "yelled", "screamed", "cried", "called",
+    "exclaimed", "declared", "announced", "proclaimed",
+    "stated", "noted", "remarked", "commented", "observed",
+    "continued", "added", "went on", "paused",
+    # Manner
+    "laughed", "chuckled", "snorted", "scoffed", "sneered",
+    "snarled", "growled", "grumbled", "complained",
+    "sighed", "groaned", "moaned", "gasped",
+    # Thought (for monologue)
+    "thought", "wondered", "mused", "pondered", "considered",
+    "realized", "remembered", "recalled",
+    # Narration tags
+    "narrated", "described", "explained",
+)
+
+# Verbs that strongly indicate attribution (vs. incidental)
+STRONG_ATTRIBUTION_VERBS: frozenset[str] = frozenset({
+    "said", "asked", "replied", "answered", "responded",
+    "whispered", "shouted", "yelled", "screamed", "cried",
+    "exclaimed", "declared", "murmured", "hissed",
+    "continued", "added",
+})
+
+# Patterns that are NOT attribution (false positive filters)
+NON_ATTRIBUTION_PATTERNS: tuple[str, ...] = (
+    r"\b(say|said)\b.*\b(to|that|if|whether)\b",      # "say that...", "said to..."
+    r"\b(tell|told)\b.*\b(me|him|her|them|us)\b",      # "told me..."
+    r"\b(ask|asked)\b.*\b(about|for)\b",               # "asked about..."
+    r"\b(called|named|dubbed)\b.*\b(it|him|her|them|this|that)\s+(a|an)\b",  # "called it a..."
+    r"\b(known|named|called)\s+as\b",                   # "known as..."
+)
+
+# Pre-compiled patterns for common non-attribution filters
+_NON_ATTRIB_RE: tuple[re.Pattern, ...] = tuple(
+    re.compile(p, re.I) for p in NON_ATTRIBUTION_PATTERNS
+)
+
+
+@dataclass(frozen=True)
+class AttributionVerbConfig:
+    """Configuration for attribution verb detection."""
+    verbs: tuple[str, ...] = DEFAULT_ATTRIBUTION_VERBS
+    case_sensitive: bool = False
+    max_distance_chars: int = 200  # max chars from quote to tag
+
+    @property
+    def verb_set(self) -> frozenset[str]:
+        return frozenset(v.lower() for v in self.verbs)
+
+    @property
+    def strong_verb_set(self) -> frozenset[str]:
+        return STRONG_ATTRIBUTION_VERBS
+
+
+def build_verb_config(custom_verbs: Iterable[str] | None = None) -> AttributionVerbConfig:
+    """Build config merging defaults with custom verbs."""
+    verbs = list(DEFAULT_ATTRIBUTION_VERBS)
+    if custom_verbs:
+        verbs.extend(v for v in custom_verbs if v not in verbs)
+    return AttributionVerbConfig(verbs=tuple(verbs))
+
+
+def make_attribution_regex(config: AttributionVerbConfig) -> str:
+    """Build regex pattern for attribution verb detection."""
+    # Sort by length descending (longest match first)
+    sorted_verbs = sorted(config.verb_set, key=len, reverse=True)
+    # Escape for regex
+    escaped = [re.escape(v) for v in sorted_verbs]
+    return r"\b(" + "|".join(escaped) + r")\b"
+
+
+def is_attribution_context(text: str, verb_match: re.Match, config: AttributionVerbConfig) -> bool:
+    """Check if a verb match is actually an attribution tag (not incidental)."""
+    verb = verb_match.group(0).lower()
+
+    # Strong verbs are more likely to be attribution
+    if verb in config.strong_verb_set:
+        return True
+
+    # Check false positive patterns around the match
+    start, end = verb_match.span()
+    context = text[max(0, start - 50):end + 50]
+    for pattern in _NON_ATTRIB_RE:
+        if pattern.search(context):
+            return False
+
+    return True
+
+
+# --------------------------------------------------------------------------- #
+# Title Prefixes (used in Stage 0, 1, 4)
+# --------------------------------------------------------------------------- #
+
+# Default title prefixes (xianxia/xuanhuan + general) — WITHOUT periods
+DEFAULT_TITLE_PREFIXES: tuple[str, ...] = (
+    # Compound prefixes (checked first, longest match wins)
+    "young master", "senior brother", "junior brother", "senior sister", "junior sister",
+    "sect master", "patriarch", "matriarch", "daoist master",
+    # Cultivation titles
+    "senior", "elder", "master", "lord", "lady",
+    "prince", "princess", "emperor", "empress", "general", "commander",
+    "ancestor", "daoist", "venerable", "reverend", "immortal", "cultivator",
+    # Family/relation (REMOVED: "father", "mother", "son", "daughter" - too common as nouns)
+    "brother", "sister", "uncle", "aunt", "grandfather", "grandmother",
+    "cousin",
+    # Generic
+    "the", "mr", "mrs", "ms", "dr", "prof", "sir", "madam",
+    # Japanese honorifics
+    "san", "kun", "chan", "senpai", "sensei", "sama", "dono",
+    "nii-san", "nee-san", "oniisan", "oneesan", "oniichan", "oneechan",
+    "ojiisan", "obaasan", "ojisan", "obasan",
+    # Korean honorifics
+    "ssi", "nim", "gun", "yang",
+    "oppa", "unnie", "hyung", "noona", "sunbae", "hubae",
+    "ajusshi", "ajumma", "halabeoji", "halmeoni",
+)
+
+# Title prefixes WITH periods for stripping
+TITLE_PREFIXES_WITH_PERIODS: tuple[str, ...] = DEFAULT_TITLE_PREFIXES + (
+    "dr.", "mr.", "mrs.", "ms.", "prof.", "rev.", "fr.", "sr.", "br.",
+)
+
+# Role patterns for character detection
+DEFAULT_ROLE_PATTERNS: tuple[str, ...] = (
+    r"\bthe\s+(elder|master|patriarch|matriarch|senior|junior|ancestor|daoist|venerable|reverend|sage|immortal|cultivator|lord|lady|prince|princess|emperor|empress|general|commander|sect\s+master|guard|servant|maid|butler|steward|deacon|protector|enforcer|elder|disciple|student|apprentice)\b",
+    r"\ba\s+(guard|servant|maid|butler|steward|deacon|protector|enforcer|elder|disciple|student|apprentice|warrior|soldier|knight|mage|priest|healer|assassin|thief|merchant|scholar|farmer|hunter)\b",
+    r"\b(sect\s+master|clan\s+leader|family\s+head|tribe\s+chief|alliance\s+leader)\b",
+)
+
+# --------------------------------------------------------------------------- #
+# Quote Pairs
+# --------------------------------------------------------------------------- #
+
+DEFAULT_QUOTE_PAIRS: dict[str, str] = {
+    "“": "”",  # curly double
+    '"': '"',   # straight double
+    "«": "»",   # guillemets
+}
+
+CJK_QUOTE_PAIRS: dict[str, str] = {
+    "「": "」",  # corner brackets
+    "『": "』",  # double corner brackets
+}
+
+# Additional quote pairs (kept minimal to avoid false positives)
+# These are opt-in via config; not in ALL_QUOTE_PAIRS by default
+OPTIONAL_QUOTE_PAIRS: dict[str, str] = {
+    "‹": "›",       # ‹ › (single guillemets)
+    # The following are REMOVED from defaults due to false positives:
+    # "[": "]",       # [ ] - captures [System], [Quest], etc.
+    # "»": "«",       # » « - reverse guillemets, rarely used
+    # "(": ")",       # ( ) - captures parentheticals like (quietly)
+    # "{": "}",       # { } - braces
+    # "《": "》",      # 《 》 - Chinese book title marks, not dialogue
+    # "〈": "〉",      # 〈 〉 - Chinese angle brackets, not dialogue
+}
+
+# Default set used by pipeline (safe pairs only)
+ALL_QUOTE_PAIRS: dict[str, str] = {**DEFAULT_QUOTE_PAIRS, **CJK_QUOTE_PAIRS}
+
+
+# --------------------------------------------------------------------------- #
+# Scene Break Patterns
+# --------------------------------------------------------------------------- #
+
+SCENE_BREAK_PATTERNS: tuple[str, ...] = (
+    r"^\s*\*{3,}\s*$",           # *** or ******
+    r"^\s*\*\s*\*\s*\*\s*$",     # * * *
+    r"^\s*-\s*-\s*-\s*$",        # - - -
+    r"^\s*~\s*~\s*~\s*$",        # ~ ~ ~
+    r"^\s*#{3,}\s*$",            # ### or #####
+    r"^\s*\+{3,}\s*$",           # +++
+    r"^\s*={3,}\s*$",            # ===
+    r"^\s*[◆◇]{3,}\s*$",         # ◆◇◆ or ◆◆◆ etc.
+    r"^\s*===\s*$",              # ===
+    r"^\s*\+\+\+\s*$",           # +++
+    r"^\s*[◆◇◆◇◆]\s*$",         # ◆◇◆◇◆
+)
+
+# --------------------------------------------------------------------------- #
+# Chapter Heading Patterns
+# --------------------------------------------------------------------------- #
+
+CHAPTER_HEADING_PATTERNS: tuple[str, ...] = (
+    r"^(?:chapter|ch\.?|episode|ep\.?|prologue|epilogue)\s+[\dIVXLC]+",  # Chapter 1, Ch. 12, Episode 3
+    r"^(?:chapter|ch\.?|episode|ep\.?|prologue|epilogue)\s+[\w\s]+",     # Chapter Twelve, Prologue
+    r"^#\s+(?:chapter|ch\.?|episode|ep\.?|prologue|epilogue)\s+",        # # Chapter 1
+    r"^(?:volume|vol\.?|book)\s+\d+",                                     # Volume 1, Vol. 2
+)
+
+
+# --------------------------------------------------------------------------- #
+# Default Setting Prototypes (Stage 3)
+# --------------------------------------------------------------------------- #
+
+DEFAULT_SETTING_PROTOTYPES: tuple[str, ...] = (
+    # Cultivation settings
+    "sect courtyard", "training ground", "alchemy lab", "spirit beast forest",
+    "ancient ruins", "secret realm", "cultivation cave", "meditation chamber",
+    "auction house", "pill hall", "scripture pavilion", "disciplinary hall",
+    "grand hall", "throne room", "palace garden", "imperial palace",
+    # General settings
+    "forest at night", "forest day", "mountain path", "city street",
+    "restaurant", "inn bedroom", "tavern", "market", "battlefield",
+    "cave", "river", "lake", "cliff", "valley", "desert", "snowfield",
+    # Indoor
+    "bedroom", "study", "meeting room", "dining hall", "library",
+    "laboratory", "workshop", "prison cell", "dungeon",
+)
+
+# --------------------------------------------------------------------------- #
+# Document Boundary
+# --------------------------------------------------------------------------- #
+
+DOC_BOUNDARY: str = "\f"  # inserted between EPUB documents / chapter files
+
+
+# --------------------------------------------------------------------------- #
+# NER / POS Constants (Stage 1+)
+# --------------------------------------------------------------------------- #
+
+# spaCy entity labels for person detection
+PERSON_LABELS: frozenset[str] = frozenset({"PERSON", "PER"})
+
+# Syntactic dependencies that indicate a person entity
+PERSON_DEPS: frozenset[str] = frozenset({
+    "nsubj", "nsubjpass", "dobj", "pobj", "appos", "conj", "nmod", "npadvmod"
+})
+
+# Japanese nickname suffixes (used in Stage 1 stripping, Stage 2 false positives)
+NICKNAME_SUFFIXES: tuple[str, ...] = (
+    "tan", "chan", "kun", "san", "sama", "sempai", "senpai", "sensei",
+    "chin", "rin", "nyan", "pyon", "maru", "cchi", "cchan",
+)
+
+# Korean honorific particles (standalone false positives)
+KOREAN_HONORIFICS: tuple[str, ...] = (
+    "ssi", "nim", "gun", "yang", "oppa", "unnie", "hyung", "noona", "sunbae", "hubae",
+    "ajusshi", "ajumma", "halabeoji", "halmeoni",
+)
+
+# Known false positives for POS-based extraction (interjections, particles, etc.)
+POS_FALSE_POSITIVES: frozenset[str] = frozenset({
+    # Japanese particles/suffixes (standalone)
+    "tan", "chan", "kun", "san", "sama", "sempai", "senpai", "sensei",
+    "chin", "rin", "nyan", "pyon", "maru", "cchi", "cchan",
+    # Korean particles
+    "ssi", "nim", "gun", "yang", "oppa", "unnie", "hyung", "noona", "sunbae", "hubae",
+    # Interjections / discourse markers
+    "anywho", "oho", "ehh", "umm", "uhh", "ahh", "ohh", "wow", "hey", "yo", "oi",
+    "ah", "eh", "uh", "hm", "hmm", "aha", "ooh", "yay", "yikes", "oops", "whoa",
+    "damn", "hell", "crap", "ugh", "argh", "phew", "whew",
+    # Discourse / filler
+    "anyway", "well", "so", "then", "now", "right", "okay", "ok",
+    # Quote artifacts
+    "「umm", "「ehh", "「that", "「uhh", "「ahh",
+    # Common words mis-tagged as PROPN
+    "the", "a", "an", "and", "but", "or", "if", "then", "this", "that",
+    "he", "she", "it", "they", "we", "you", "i",
+})
+
+# Pronouns (for coreference resolution)
+PRONOUNS: frozenset[str] = frozenset({
+    "he", "she", "they", "him", "her", "them", "his", "hers", "theirs",
+    "himself", "herself", "themselves", "it", "its", "itself",
+})
+
+# Common Chinese surnames (for name convention detection)
+COMMON_CHINESE_SURNAMES: frozenset[str] = frozenset({
+    "lin", "wang", "li", "zhang", "liu", "chen", "yang", "huang", "zhao", "wu",
+    "zhou", "xu", "sun", "ma", "zhu", "hu", "guo", "he", "gao", "luo",
+    "zheng", "liang", "xie", "tang", "song", "deng", "han", "feng", "cao",
+    "peng", "xue", "ye", "lv", "yu", "jiang", "cai", "jia", "dong", "cheng",
+})
+
+# Common Chinese compound surnames
+COMPOUND_CHINESE_SURNAMES: frozenset[str] = frozenset({
+    "ouyang", "sima", "zhuge", "xiahou", "dongfang", "shangguan", "huangfu",
+})
+
+
+if __name__ == "__main__":
+    # Quick test
+    cfg = build_verb_config(["spoke", "uttered"])
+    print(f"Verbs: {len(cfg.verbs)}")
+    print(f"Regex length: {len(make_attribution_regex(cfg))}")
+    print(f"Title prefixes: {len(TITLE_PREFIXES_WITH_PERIODS)}")
+    print(f"Quote pairs: {list(ALL_QUOTE_PAIRS.keys())}")

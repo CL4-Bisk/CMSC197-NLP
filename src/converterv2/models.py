@@ -153,3 +153,48 @@ class CuedLine:
     pov_character: Optional[str] = None  # Character ID from explicit POV (italic/monologue)
 
 
+@dataclass
+class AttributedLine:
+    """Corpus D line (Stage 4 output)."""
+    cued_line: CuedLine
+    speaker_id: Optional[str] = None
+    speaker_conf: float = 0.0
+    speaker_method: Optional[str] = None  # "tag" | "coref" | "nearest" | "alternation" | "llm"
+
+
+@dataclass
+class DialogueLine:
+    """Corpus E line (Stage 5 output)."""
+    attributed_line: AttributedLine
+    kind: str  # "narration" | "spoken" | "thought"
+    is_thought: bool = False
+    raw_text: str = ""          # Original before normalization
+    stripped_tag: Optional[str] = None
+    rewritten: bool = False
+
+
+# --------------------------------------------------------------------------- #
+# Constants
+# --------------------------------------------------------------------------- #
+
+DEFAULT_DIALOGUE_BOX_LIMIT = 280
+
+
+# --------------------------------------------------------------------------- #
+# Export Helpers (Stage 8)
+# --------------------------------------------------------------------------- #
+
+def validate_dialogue_box_limits(
+    lines: list[DialogueLine],
+    max_chars: int = DEFAULT_DIALOGUE_BOX_LIMIT,
+) -> list[tuple[DialogueLine, str]]:
+    """Check all lines for dialogue box limit violations."""
+    violations = []
+    for line in lines:
+        if line.kind != "narration" and len(line.attributed_line.cued_line.raw_line.text) > max_chars:
+            violations.append((
+                line,
+                f"Line exceeds dialogue box limit: "
+                f"{len(line.attributed_line.cued_line.raw_line.text)} chars > {max_chars}"
+            ))
+    return violations

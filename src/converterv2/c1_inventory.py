@@ -11,11 +11,18 @@ from typing import Literal, Optional
 
 from rapidfuzz import fuzz
 
-from src.converterv2.config import (
-    CharacterConfig,
+from src.converterv2.config import CharacterConfig
+from src.converterv2.constants import (
+    DEFAULT_ROLE_PATTERNS,
     DEFAULT_TITLE_PREFIXES,
     TITLE_PREFIXES_WITH_PERIODS,
-    DEFAULT_ROLE_PATTERNS,
+    NICKNAME_SUFFIXES,
+    POS_FALSE_POSITIVES,
+    PERSON_LABELS,
+    PERSON_DEPS,
+    COMMON_CHINESE_SURNAMES,
+    COMPOUND_CHINESE_SURNAMES,
+    PRONOUNS,
 )
 from src.converterv2.models import (
     Chapter,
@@ -60,20 +67,6 @@ def _normalize_for_matching(name: str, prefixes: tuple[str, ...]) -> str:
     return re.sub(r"[^\w\s]", "", stripped).lower().strip()
 
 
-def _is_pronoun(text: str) -> bool:
-    return text.lower() in {
-        "he", "she", "they", "him", "her", "them", "his", "hers", "theirs",
-        "himself", "herself", "themselves", "it", "its", "itself",
-    }
-
-
-# Japanese nickname suffixes
-NICKNAME_SUFFIXES = (
-    "tan", "chan", "kun", "san", "sama", "sempai", "senpai", "sensei",
-    "chin", "rin", "nyan", "pyon", "maru", "cchi", "cchan",
-)
-
-
 def _strip_nickname_suffixes(name: str) -> str:
     """Strip Japanese nickname suffixes: Emilia-tan -> Emilia"""
     lower = name.lower()
@@ -104,11 +97,37 @@ def _first_person_ratio(paragraphs: list[Paragraph]) -> float:
     return first_person / len(paragraphs)
 
 
-# --------------------------------------------------------------------------- #
-# NER (spaCy)
-# --------------------------------------------------------------------------- #
+def _is_pronoun(text: str) -> bool:
+    """Backward compatibility wrapper for tests."""
+    return text.lower() in PRONOUNS
 
-_PERSON_LABELS = {"PERSON", "PER"}
+
+def _is_likely_name(token_text: str) -> bool:
+    """Heuristic: does this token look like a person's name?"""
+    t = token_text.strip()
+    if not t:
+        return False
+    tl = t.lower()
+    if tl in POS_FALSE_POSITIVES:
+        return False
+    # Must start with capital letter
+    if not t[0].isupper():
+        return False
+    # Not all caps (acronym) unless it's a known name pattern
+    if t.isupper() and len(t) > 2:
+        return False
+    # Skip single char
+    if len(t) <= 1:
+        return False
+    # Skip if contains digits or special chars (except apostrophe, hyphen)
+    if any(c.isdigit() for c in t):
+        return False
+    if any(c in t for c in "!@#$%^&*()+=[]{}|;:,.<>?/"):
+        return False
+    # Skip Japanese quote artifacts
+    if t.startswith("「") or t.startswith("『") or t.startswith("《") or t.startswith("〈"):
+        return False
+    return True
 
 def _load_spacy_ner(model: Literal["en_core_web_trf", "en_core_web_sm"] = "en_core_web_sm"):
     import spacy
@@ -125,6 +144,7 @@ def _extract_entities_from_chapter(
     nlp,
     prefixes: tuple[str, ...],
 ) -> list[Mention]:
+    """Pass 1a: NER-based extraction (PERSON/PER entities)."""
     mentions: list[Mention] = []
 
     full_text = "\n\n".join(p.text for p in chapter.paragraphs)
@@ -139,7 +159,7 @@ def _extract_entities_from_chapter(
         char_offset += 2
 
     for ent in doc.ents:
-        if ent.label_ not in _PERSON_LABELS:
+        if ent.label_ not in PERSON_LABELS:
             continue
         start_para = char_to_para.get(ent.start_char)
         end_para = char_to_para.get(ent.end_char - 1)
@@ -162,6 +182,68 @@ def _extract_entities_from_chapter(
             line_idx=0,
             char_start=ent_start_in_para,
             char_end=ent_end_in_para,
+            is_pronoun=False,
+        ))
+
+    return mentions
+
+
+def _extract_proper_nouns_from_chapter(
+    chapter: Chapter,
+    nlp,
+    prefixes: tuple[str, ...],
+) -> list[Mention]:
+    """Pass 1b: POS-based extraction (PROPN with person-like dependencies).
+
+    Catches names like 'Subaru' that NER tags as ORG but appear as nsubj/dobj.
+    """
+    mentions: list[Mention] = []
+
+    full_text = "\n\n".join(p.text for p in chapter.paragraphs)
+    doc = nlp(full_text)
+
+    char_to_para = {}
+    char_offset = 0
+    for pi, para in enumerate(chapter.paragraphs):
+        for _ in para.text:
+            char_to_para[char_offset] = pi
+            char_offset += 1
+        char_offset += 2
+
+    for token in doc:
+        # Must be proper noun, not a pronoun, with person-like dependency
+        if token.pos_ != "PROPN":
+            continue
+        if token.dep_ not in PERSON_DEPS:
+            continue
+        # Skip if already captured by NER (check if any ent covers this token)
+        if any(ent.start <= token.idx < ent.end for ent in doc.ents if ent.label_ in PERSON_LABELS):
+            continue
+        # Heuristic: does this look like a name?
+        if not _is_likely_name(token.text):
+            continue
+
+        start_para = char_to_para.get(token.idx)
+        end_para = char_to_para.get(token.idx + len(token.text) - 1)
+        if start_para is None or end_para is None:
+            continue
+        para_idx = start_para
+        para = chapter.paragraphs[para_idx]
+
+        para_start_offset = sum(len(p.text) + 2 for p in chapter.paragraphs[:para_idx])
+        token_start_in_para = token.idx - para_start_offset
+        token_end_in_para = token.idx + len(token.text) - para_start_offset
+
+        token_start_in_para = max(0, min(token_start_in_para, len(para.text)))
+        token_end_in_para = max(0, min(token_end_in_para, len(para.text)))
+
+        mentions.append(Mention(
+            text=token.text,
+            chapter=chapter.index,
+            paragraph=para.index,
+            line_idx=0,
+            char_start=token_start_in_para,
+            char_end=token_end_in_para,
             is_pronoun=False,
         ))
 
@@ -210,7 +292,7 @@ def _resolve_coreferences(
             antecedent_text = None
             for start, end in cluster:
                 span_text = text[start:end]
-                if not _is_pronoun(span_text):
+                if span_text.lower() not in PRONOUNS:
                     if antecedent_text is None or len(span_text) > len(antecedent_text):
                         antecedent_text = span_text
 
@@ -232,7 +314,7 @@ def _resolve_coreferences(
 
             for start, end in cluster:
                 span_text = text[start:end]
-                if _is_pronoun(span_text):
+                if span_text.lower() in PRONOUNS:
                     char_offset = 0
                     para_idx = 0
                     for pi, para in enumerate(chapters[ch_idx - 1].paragraphs):
@@ -311,23 +393,10 @@ def _detect_name_convention(name: str, prefixes: tuple[str, ...]) -> str:
     # Heuristic: if first part is a common Chinese surname (1-2 chars), likely Chinese
     # This is imperfect but works for most cases
 
-    # Common Chinese surnames (single char)
-    common_chinese_surnames = {
-        "lin", "wang", "li", "zhang", "liu", "chen", "yang", "huang", "zhao", "wu",
-        "zhou", "xu", "sun", "ma", "zhu", "hu", "guo", "he", "gao", "luo",
-        "zheng", "liang", "xie", "tang", "song", "deng", "han", "feng", "cao",
-        "peng", "xue", "ye", "lv", "yu", "jiang", "cai", "jia", "dong", "cheng",
-    }
-
-    # Common Chinese compound surnames
-    compound_chinese_surnames = {
-        "ouyang", "sima", "zhuge", "xiahou", "dongfang", "shangguan", "huangfu",
-    }
-
     first = parts[0].lower()
     last = parts[-1].lower()
 
-    if first in common_chinese_surnames or first in compound_chinese_surnames:
+    if first in COMMON_CHINESE_SURNAMES or first in COMPOUND_CHINESE_SURNAMES:
         return "chinese"
 
     # Default to Western convention
@@ -657,12 +726,13 @@ def build_inventory(
     prefixes = config.title_prefixes or TITLE_PREFIXES_WITH_PERIODS
     role_patterns = config.role_patterns or DEFAULT_ROLE_PATTERNS
 
-    # 1. NER - single pass per chapter on ORIGINAL text (better NER accuracy)
+    # 1. NER + POS - single pass per chapter on ORIGINAL text (better accuracy)
     nlp = _load_spacy_ner("en_core_web_trf" if config.ner_model == "spacy_trf" else "en_core_web_sm")
 
     all_mentions: list[Mention] = []
     for ch in chapters:
         all_mentions.extend(_extract_entities_from_chapter(ch, nlp, prefixes))
+        all_mentions.extend(_extract_proper_nouns_from_chapter(ch, nlp, prefixes))
 
     # 2. Build initial characters from NER mentions
     char_map: dict[str, Character] = {}
