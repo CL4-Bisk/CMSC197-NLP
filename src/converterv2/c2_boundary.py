@@ -60,6 +60,8 @@ class _LineFragment:
     group_id: Optional[int] = None
     tag_of: Optional[int] = None
     is_attribution: bool = False
+    chapter: int = 0
+    paragraph: int = 0
 
 
 # --------------------------------------------------------------------------- #
@@ -97,22 +99,59 @@ def _get_sentence_splitter(splitter_type: Literal["spacy", "pysbd"] = "spacy"):
     return _sentence_splitter
 
 
+import re
+
+# Regex to protect hyphenated words during sentence splitting
+_HYPHENATED_WORD_RE = re.compile(r'\b\w+(?:-\w+)+\b')
+
+def _protect_hyphens(text: str) -> tuple[str, dict[str, str]]:
+    """Replace hyphenated words with placeholders. Returns (protected_text, placeholder_map)."""
+    placeholder_map = {}
+    protected = text
+    for i, match in enumerate(_HYPHENATED_WORD_RE.finditer(text)):
+        placeholder = f"__HYPH_{i}__"
+        placeholder_map[placeholder] = match.group(0)
+        # Replace just the hyphens with a non-splitting character
+        word = match.group(0)
+        protected_word = word.replace("-", "‑")  # Non-breaking hyphen
+        protected = protected.replace(word, protected_word, 1)
+    return protected, placeholder_map
+
+def _restore_hyphens(text: str, placeholder_map: dict[str, str]) -> str:
+    """Restore hyphens from placeholders (not needed with non-breaking hyphen approach)."""
+    # Non-breaking hyphens are already in place, just return
+    return text
+
 def _split_sentences(text: str, splitter_type: Literal["spacy", "pysbd"]) -> list[tuple[str, int, int]]:
-    """Split text into sentences. Returns (sentence_text, start_offset, end_offset)."""
+    """Split text into sentences. Returns (sentence_text, start_offset, end_offset).
+
+    Protects hyphenated words (e.g., "so-called", "state-of-the-art") from being split.
+    """
     splitter = _get_sentence_splitter(splitter_type)
 
+    # Protect hyphenated words by replacing hyphens with non-breaking hyphens
+    protected_text, _ = _protect_hyphens(text)
+
     if splitter_type == "spacy":
-        doc = splitter(text)
-        return [(sent.text.strip(), sent.start_char, sent.end_char) for sent in doc.sents]
+        doc = splitter(protected_text)
+        results = []
+        for sent in doc.sents:
+            sent_text = sent.text.strip()
+            # Restore regular hyphens
+            sent_text = sent_text.replace("‑", "-")
+            results.append((sent_text, sent.start_char, sent.end_char))
+        return results
     else:
         # pySBD returns list of sentences without offsets
-        sentences = splitter.segment(text)
+        sentences = splitter.segment(protected_text)
         results = []
         offset = 0
         for sent in sentences:
             sent = sent.strip()
             if not sent:
                 continue
+            # Restore regular hyphens
+            sent = sent.replace("‑", "-")
             start = text.find(sent, offset)
             if start == -1:
                 start = offset
@@ -130,6 +169,7 @@ def _find_quote_spans(
     paragraph: str,
     quote_pairs: dict[str, str],
     carryover_stack: list[tuple[str, int]] | None = None,
+    chapter_char_offset: int = 0,
 ) -> list[QuoteSpan] | tuple[list[QuoteSpan], list[tuple[str, int]]]:
     """
     Find all quoted spans in a paragraph, handling nesting.
@@ -137,33 +177,68 @@ def _find_quote_spans(
     Args:
         paragraph: Text to process
         quote_pairs: Mapping of opening -> closing quote chars
-        carryover_stack: Unclosed quotes from previous paragraph (list of (closer, start_offset_in_paragraph))
+        carryover_stack: Unclosed quotes from previous paragraph (list of (closer, absolute_start_offset_in_chapter))
+        chapter_char_offset: Absolute character offset of this paragraph start within the chapter
 
     Returns:
         If carryover_stack is None: list[QuoteSpan] (backward compatible)
         If carryover_stack is provided: (spans, new_carryover_stack) - spans found, and unclosed quotes to carry forward
     """
     spans: list[QuoteSpan] = []
-    # Start with carryover stack; offsets are relative to this paragraph (negative = previous paras)
+    # Start with carryover stack; offsets are absolute within chapter
     stack: list[tuple[str, int]] = list(carryover_stack) if carryover_stack else []
     i = 0
     n = len(paragraph)
 
+    # Check if paragraph starts with a quote character (after whitespace)
+    first_non_ws_idx = 0
+    while first_non_ws_idx < n and paragraph[first_non_ws_idx].isspace():
+        first_non_ws_idx += 1
+    para_starts_with_quote_char = first_non_ws_idx < n and paragraph[first_non_ws_idx] in quote_pairs
+    para_starts_with_quote = para_starts_with_quote_char
+    first_quote_char = paragraph[first_non_ws_idx] if para_starts_with_quote_char else None
+
+    # NEW: Carryover resolution logic
+    # If we have carryover and paragraph starts with the SAME character as the expected closer,
+    # this is a CONTINUATION MARKER for same-character quotes (e.g., straight ").
+    # We should SKIP this quote character and extend the carryover through this paragraph.
+    if stack and para_starts_with_quote_char:
+        expected_closer = stack[-1][0]
+        if first_quote_char == expected_closer:
+            # Same-character quote continuation: "Hello / " world."
+            # The quote at position 0 is a continuation marker, not a new quote.
+            # Skip it and extend the carryover span to cover this paragraph.
+            # We do this by NOT pushing a new quote, and letting the carryover
+            # naturally extend to the end of this paragraph (handled below).
+            i = first_non_ws_idx + 1  # Skip the continuation quote character
+        else:
+            # Different quote character - could be nested quote or new quote
+            # Process normally below
+            pass
+    elif stack and not para_starts_with_quote:
+        # Carryover open but paragraph doesn't start with quote.
+        # Convention: continued speech paragraphs MUST start with a quote mark.
+        # Drop the carryover - it was likely a mismatched quote or truncated speech.
+        stack = []  # Drop carryover
+
     while i < n:
         ch = paragraph[i]
+        abs_pos = chapter_char_offset + i
         if not stack and ch in quote_pairs:
             # Opening quote
-            stack.append((quote_pairs[ch], i))
+            stack.append((quote_pairs[ch], abs_pos))
             i += 1
         elif stack and ch == stack[-1][0]:
             # Closing quote
-            closer, start = stack.pop()
-            opener = paragraph[start] if start >= 0 else "?"  # start < 0 means from previous para
-            quoted_text = paragraph[start + 1:i] if start >= 0 else paragraph[:i]
+            closer, abs_start = stack.pop()
+            # Find the opener character at the absolute start position
+            rel_start = abs_start - chapter_char_offset
+            opener = paragraph[rel_start] if 0 <= rel_start < n else "?"
+            quoted_text = paragraph[rel_start + 1:i] if rel_start >= 0 else paragraph[:i]
             spans.append(QuoteSpan(
                 text=quoted_text,
                 quoted=True,
-                start=max(0, start),
+                start=max(0, rel_start),
                 end=i + 1,
                 opener=opener,
                 closer=closer,
@@ -173,26 +248,26 @@ def _find_quote_spans(
         else:
             i += 1
 
-    # Unclosed quotes carry forward to next paragraph
+    # Unclosed quotes carry forward to next paragraph (with absolute offsets)
     new_carryover: list[tuple[str, int]] = []
-    for closer, start in stack:
-        if start >= 0:
+    for closer, abs_start in stack:
+        rel_start = abs_start - chapter_char_offset
+        if rel_start >= 0:
             # Opened in this paragraph
-            opener = paragraph[start]
-            quoted_text = paragraph[start + 1:]
+            opener = paragraph[rel_start]
+            quoted_text = paragraph[rel_start + 1:]
             spans.append(QuoteSpan(
                 text=quoted_text,
                 quoted=True,
-                start=start,
+                start=rel_start,
                 end=n,
                 opener=opener,
                 closer=closer,
                 depth=len(stack),
             ))
-            # Carry forward with offset relative to next paragraph (negative)
-            new_carryover.append((closer, -(n - start)))
         else:
             # Already carried from previous paragraph - continue carrying
+            # The quote spans the entire current paragraph
             opener = "?"  # We don't have the original opener
             spans.append(QuoteSpan(
                 text=paragraph,
@@ -203,8 +278,8 @@ def _find_quote_spans(
                 closer=closer,
                 depth=len(stack),
             ))
-            # Carry forward with updated negative offset
-            new_carryover.append((closer, start - n))
+        # Carry forward with absolute offset (unchanged)
+        new_carryover.append((closer, abs_start))
 
     # Sort by start position
     spans.sort(key=lambda s: s.start)
@@ -315,6 +390,14 @@ def _is_legitimate_short_dialogue(text: str, has_nearby_tag: bool) -> bool:
 
     # Has attribution tag nearby = strong signal it's real dialogue
     if has_nearby_tag:
+        return True
+
+    # Single capitalized word (proper name) - e.g., "Su." spoken as address
+    if len(words) == 1 and text.strip().rstrip(".!?,;:")[0].isupper():
+        return True
+
+    # Single word that looks like a name (capitalized, possibly with punctuation)
+    if len(words) == 1 and re.match(r'^[A-Z][a-z]+[.!?]*$', text.strip()):
         return True
 
     return False
@@ -441,6 +524,70 @@ def _find_attribution_tags(
     tags: list[TagSpan] = []
     verb_regex = make_attribution_regex(verb_config)
 
+    # First, collect internal tag positions to avoid duplicates with pre/post tags
+    internal_tag_ranges: list[tuple[int, int]] = []
+    for i in range(len(quote_spans) - 1):
+        q1, q2 = quote_spans[i], quote_spans[i + 1]
+        if q1.depth == 1 and q2.depth == 1:
+            between = paragraph[q1.end:q2.start]
+            between_len = len(between)
+            for match in re.finditer(verb_regex, between, re.I):
+                abs_start = q1.end + match.start()
+                abs_end = q1.end + match.end()
+                if not is_attribution_context(between, match, verb_config):
+                    continue
+
+                # Heuristic to distinguish internal tag vs pre-tag for second quote:
+                # Internal tag: "Quote1, he said, Quote2" (verb in between, no character name before)
+                # Pre-tag for Q2: "Quote1. CharacterName verb, Quote2" (has name before verb)
+
+                dist_to_q1 = match.start()
+                dist_to_q2 = between_len - match.end()
+                is_centered = dist_to_q1 <= 50 and dist_to_q2 <= 50
+
+                # Check for character name immediately before verb in "between" text
+                # Look at text before the verb match
+                before_verb = between[:match.start()].strip()
+                has_name_before = bool(re.search(r'\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*\s*$', before_verb))
+
+                # Only mark as internal if centered and no character name before verb
+                # (If there's a name before, it's a pre-tag for Q2, not internal)
+                if is_centered and not has_name_before:
+                    # For internal tags, expand the span to include the subject/pronoun before the verb
+                    # e.g., "I muttered" -> include "I " before "muttered"
+                    # Look for pronoun or subject immediately before the verb
+                    expanded_start = match.start()
+                    # Check for pronoun/subject pattern before verb (e.g., "I ", "he ", "she ", "they ")
+                    pronoun_match = re.search(r'\b(I|he|she|they|we|you)\s+$', between[:match.start()], re.I)
+                    if pronoun_match:
+                        expanded_start = pronoun_match.start()
+
+                    # Also check for name before verb (but not if it's a character name - that's handled by has_name_before)
+                    # This catches cases like "John said" where "John" isn't in the character registry yet
+                    elif re.search(r'\b[A-Z][a-z]+\s+$', between[:match.start()]):
+                        name_match = re.search(r'\b[A-Z][a-z]+\s+$', between[:match.start()])
+                        if name_match:
+                            expanded_start = name_match.start()
+
+                    expanded_abs_start = q1.end + expanded_start
+                    expanded_abs_end = q1.end + match.end()
+
+                    tags.append(TagSpan(
+                        text=paragraph[expanded_abs_start:expanded_abs_end].strip(),
+                        start=expanded_abs_start,
+                        end=expanded_abs_end,
+                        verb=match.group(0).lower(),
+                        is_internal=True,
+                    ))
+                    internal_tag_ranges.append((expanded_abs_start, expanded_abs_end))
+
+    # Helper to check if a position range overlaps with any internal tag
+    def overlaps_internal(start: int, end: int) -> bool:
+        for i_start, i_end in internal_tag_ranges:
+            if not (end <= i_start or start >= i_end):  # Overlaps
+                return True
+        return False
+
     for qspan in quote_spans:
         if qspan.depth > 1:
             continue  # Skip nested quotes for attribution
@@ -451,6 +598,8 @@ def _find_attribution_tags(
         for match in re.finditer(verb_regex, pre_text, re.I):
             abs_start = pre_start + match.start()
             abs_end = pre_start + match.end()
+            if overlaps_internal(abs_start, abs_end):
+                continue  # Skip - this is an internal tag
             if is_attribution_context(pre_text, match, verb_config):
                 tags.append(TagSpan(
                     text=paragraph[abs_start:abs_end].strip(),
@@ -466,6 +615,8 @@ def _find_attribution_tags(
         for match in re.finditer(verb_regex, post_text, re.I):
             abs_start = qspan.end + match.start()
             abs_end = qspan.end + match.end()
+            if overlaps_internal(abs_start, abs_end):
+                continue  # Skip - this is an internal tag
             if is_attribution_context(post_text, match, verb_config):
                 tags.append(TagSpan(
                     text=paragraph[abs_start:abs_end].strip(),
@@ -474,23 +625,6 @@ def _find_attribution_tags(
                     verb=match.group(0).lower(),
                     is_pre=False,
                 ))
-
-    # Check for internal tags (between two quotes)
-    for i in range(len(quote_spans) - 1):
-        q1, q2 = quote_spans[i], quote_spans[i + 1]
-        if q1.depth == 1 and q2.depth == 1:
-            between = paragraph[q1.end:q2.start]
-            for match in re.finditer(verb_regex, between, re.I):
-                abs_start = q1.end + match.start()
-                abs_end = q1.end + match.end()
-                if is_attribution_context(between, match, verb_config):
-                    tags.append(TagSpan(
-                        text=paragraph[abs_start:abs_end].strip(),
-                        start=abs_start,
-                        end=abs_end,
-                        verb=match.group(0).lower(),
-                        is_internal=True,
-                    ))
 
     # Check for colon attribution (Name: "dialogue")
     # Pattern: word(s) followed by colon, immediately before quote
@@ -506,13 +640,14 @@ def _find_attribution_tags(
         if match:
             abs_start = pre_start + match.start()
             abs_end = pre_start + match.end()
-            tags.append(TagSpan(
-                text=paragraph[abs_start:abs_end].strip(),
-                start=abs_start,
-                end=abs_end,
-                verb="colon",
-                is_pre=True,
-            ))
+            if not overlaps_internal(abs_start, abs_end):
+                tags.append(TagSpan(
+                    text=paragraph[abs_start:abs_end].strip(),
+                    start=abs_start,
+                    end=abs_end,
+                    verb="colon",
+                    is_pre=True,
+                ))
 
     return tags
 
@@ -600,138 +735,182 @@ def _build_fragments(
         text = paragraph[last_end:]
         regions.append((text, False, False, -1, last_end, len(paragraph)))
 
+    # Pre-compute internal tags between quotes for easier lookup
+    # Map: quote_index -> internal_tag (the tag between this quote and the next)
+    internal_tags_by_quote: dict[int, TagSpan] = {}
+    for tag in attribution_tags:
+        if tag.is_internal:
+            # Find which quote this is internal to (between quote i and i+1)
+            for i in range(len(quote_spans) - 1):
+                q1, q2 = quote_spans[i], quote_spans[i + 1]
+                if q1.end <= tag.start and tag.end <= q2.start:
+                    internal_tags_by_quote[i] = tag
+                    break
+
     # Split each region by italic boundaries, then by sentence
     for region_idx, (region_text, quoted, scare, q_idx, r_start, r_end) in enumerate(regions):
-        region_text = region_text.strip()
-        if not region_text:
+        # Don't strip region_text - keep original for correct offsets
+        # Skip entirely whitespace regions
+        if not region_text or region_text.isspace():
             continue
 
         # Check if this region contains an attribution tag
         is_attr_region = False
+        region_tags: list[TagSpan] = []
         for tag in attribution_tags:
             if tag.start >= r_start and tag.end <= r_end:
                 is_attr_region = True
-                break
+                region_tags.append(tag)
 
-        # Split at italic boundaries first
-        italic_segments = _split_at_italic_boundaries(region_text, r_start, italic_mask)
+        # For QUOTED regions: do NOT split at italic boundaries
+        # Italic inside quotes (e.g., "like *Memento*") should stay as one fragment
+        # For NON-QUOTE regions: split at italic boundaries as before
+        if quoted and not scare:
+            # Quoted region - keep as ONE fragment, no italic splitting
+            italic_segments = [(region_text, r_start, r_end)]
+        else:
+            # Split at italic boundaries first
+            italic_segments = _split_at_italic_boundaries(region_text, r_start, italic_mask)
 
         for seg_text, seg_start, seg_end in italic_segments:
-            seg_text = seg_text.strip()
-            if not seg_text:
+            # Strip segment text but keep track of actual content bounds
+            stripped_text = seg_text.strip()
+            if not stripped_text:
                 continue
+            # Calculate actual content start/end within the segment
+            first_non_ws = 0
+            while first_non_ws < len(seg_text) and seg_text[first_non_ws].isspace():
+                first_non_ws += 1
+            last_non_ws = len(seg_text) - 1
+            while last_non_ws >= 0 and seg_text[last_non_ws].isspace():
+                last_non_ws -= 1
+            actual_seg_start = seg_start + first_non_ws
+            actual_seg_end = seg_start + last_non_ws + 1
 
             # Check if this segment is fully italic
             seg_italic = False
-            content_indices = [i for i in range(seg_start, seg_end) if i < len(italic_mask) and not paragraph[i].isspace()]
+            content_indices = [i for i in range(actual_seg_start, actual_seg_end) if i < len(italic_mask) and not paragraph[i].isspace()]
             if content_indices and all(italic_mask[i] for i in content_indices):
                 seg_italic = True
 
             # Check if this segment contains an attribution tag
             is_attr_seg = False
+            seg_tags: list[TagSpan] = []
             if is_attr_region:
-                for tag in attribution_tags:
-                    if tag.start >= seg_start and tag.end <= seg_end:
+                for tag in region_tags:
+                    if tag.start >= actual_seg_start and tag.end <= actual_seg_end:
                         is_attr_seg = True
-                        break
+                        seg_tags.append(tag)
 
-            # For quoted dialogue: keep as ONE line unless there's an internal attribution tag
+            # For quoted dialogue: keep as ONE line (internal tags are handled separately)
             # For narration/other: split by sentence
             if quoted and not scare:
-                # Check if there's an internal attribution tag in this segment
-                has_internal_tag = False
-                internal_tag_pos = None
-                if is_attr_seg:
-                    for tag in attribution_tags:
-                        if tag.is_internal and tag.start >= seg_start and tag.end <= seg_end:
-                            has_internal_tag = True
-                            internal_tag_pos = (tag.start, tag.end)
-                            break
+                # Quoted region - keep as one fragment (no sentence splitting, no italic splitting)
+                fragments.append(_LineFragment(
+                    text=stripped_text,
+                    quoted=True,
+                    italic=seg_italic,
+                    char_start=actual_seg_start,
+                    char_end=actual_seg_end,
+                    scare_quote=False,
+                    scene_break_before=scene_break_before and region_idx == 0 and len(fragments) == 0,
+                    is_attribution=False,
+                    chapter=chapter_idx,
+                    paragraph=paragraph_idx,
+                ))
 
-                if has_internal_tag and internal_tag_pos:
-                    # Split at the internal tag: quote_part1 + tag + quote_part2
-                    tag_start_rel = internal_tag_pos[0] - seg_start
-                    tag_end_rel = internal_tag_pos[1] - seg_start
+                # Check if there's an internal tag AFTER this quote (between this quote and the next)
+                if q_idx in internal_tags_by_quote:
+                    tag = internal_tags_by_quote[q_idx]
+                    # The internal tag belongs to the non-quote region after this quote
+                    # We'll handle it when processing that region
+                    pass
 
-                    # Part before tag
-                    if tag_start_rel > 0:
-                        part_text = seg_text[:tag_start_rel].strip()
-                        if part_text:
-                            fragments.append(_LineFragment(
-                                text=part_text,
-                                quoted=True,
-                                italic=seg_italic,
-                                char_start=seg_start,
-                                char_end=internal_tag_pos[0],
-                                scare_quote=False,
-                                scene_break_before=scene_break_before and region_idx == 0 and len(fragments) == 0,
-                                is_attribution=False,
-                            ))
+            else:
+                # Non-quote region (narration, scare quote, or between quotes)
+                # Check for internal attribution tags in this segment
+                internal_tag_in_seg = None
+                for tag in seg_tags:
+                    if tag.is_internal:
+                        internal_tag_in_seg = tag
+                        break
 
-                    # The attribution tag itself
-                    tag_text = seg_text[tag_start_rel:tag_end_rel].strip()
+                if internal_tag_in_seg:
+                    # INTERNAL TAG: merge into SINGLE fragment (don't split "I muttered" into "I" + "muttered")
+                    # The tag span already covers the full attribution text
+                    # Create ONE fragment for the entire internal tag
+                    tag_text = paragraph[internal_tag_in_seg.start:internal_tag_in_seg.end].strip()
                     fragments.append(_LineFragment(
                         text=tag_text,
                         quoted=False,
                         italic=seg_italic,
-                        char_start=internal_tag_pos[0],
-                        char_end=internal_tag_pos[1],
+                        char_start=internal_tag_in_seg.start,
+                        char_end=internal_tag_in_seg.end,
                         scare_quote=False,
-                        scene_break_before=False,
+                        scene_break_before=scene_break_before and region_idx == 0 and len(fragments) == 0,
                         is_attribution=True,
+                        chapter=chapter_idx,
+                        paragraph=paragraph_idx,
                     ))
 
-                    # Part after tag
-                    if tag_end_rel < len(seg_text):
-                        part_text = seg_text[tag_end_rel:].strip()
-                        if part_text:
-                            fragments.append(_LineFragment(
-                                text=part_text,
-                                quoted=True,
-                                italic=seg_italic,
-                                char_start=internal_tag_pos[1],
-                                char_end=seg_end,
-                                scare_quote=False,
-                                scene_break_before=False,
-                                is_attribution=False,
-                            ))
+                    # Text BEFORE the internal tag (if any) -> narration fragment
+                    before_tag_text = paragraph[actual_seg_start:internal_tag_in_seg.start].strip()
+                    if before_tag_text:
+                        fragments.append(_LineFragment(
+                            text=before_tag_text,
+                            quoted=False,
+                            italic=seg_italic,
+                            char_start=actual_seg_start,
+                            char_end=internal_tag_in_seg.start,
+                            scare_quote=False,
+                            scene_break_before=scene_break_before and region_idx == 0 and len(fragments) == 0,
+                            is_attribution=False,
+                            chapter=chapter_idx,
+                            paragraph=paragraph_idx,
+                        ))
+
+                    # Text AFTER the internal tag (if any) -> narration fragment
+                    after_tag_text = paragraph[internal_tag_in_seg.end:actual_seg_end].strip()
+                    if after_tag_text:
+                        fragments.append(_LineFragment(
+                            text=after_tag_text,
+                            quoted=False,
+                            italic=seg_italic,
+                            char_start=internal_tag_in_seg.end,
+                            char_end=actual_seg_end,
+                            scare_quote=False,
+                            scene_break_before=False,
+                            is_attribution=False,
+                            chapter=chapter_idx,
+                            paragraph=paragraph_idx,
+                        ))
                 else:
-                    # No internal tag - keep entire quoted segment as ONE line
-                    fragments.append(_LineFragment(
-                        text=seg_text,
-                        quoted=True,
-                        italic=seg_italic,
-                        char_start=seg_start,
-                        char_end=seg_end,
-                        scare_quote=False,
-                        scene_break_before=scene_break_before and region_idx == 0 and len(fragments) == 0,
-                        is_attribution=False,
-                    ))
-            else:
-                # Narration/scare quote: split by sentence
-                sentences = _split_sentences(seg_text, splitter_type)
-                for sent_text, s_start, s_end in sentences:
-                    abs_start = seg_start + s_start
-                    abs_end = seg_start + s_end
+                    # Regular narration/scare quote: split by sentence
+                    sentences = _split_sentences(stripped_text, splitter_type)
+                    for sent_text, s_start, s_end in sentences:
+                        abs_start = actual_seg_start + s_start
+                        abs_end = actual_seg_start + s_end
 
-                    # Check if this sentence CONTAINS an attribution tag
-                    is_attribution = False
-                    if is_attr_seg:
-                        for tag in attribution_tags:
-                            if tag.start >= abs_start and tag.end <= abs_end:
-                                is_attribution = True
-                                break
+                        # Check if this sentence CONTAINS an attribution tag
+                        is_attribution = False
+                        if is_attr_seg:
+                            for tag in seg_tags:
+                                if tag.start >= abs_start and tag.end <= abs_end:
+                                    is_attribution = True
+                                    break
 
-                    fragments.append(_LineFragment(
-                        text=sent_text,
-                        quoted=quoted and not scare,
-                        italic=seg_italic,
-                        char_start=abs_start,
-                        char_end=abs_end,
-                        scare_quote=scare,
-                        scene_break_before=scene_break_before and region_idx == 0 and len(fragments) == 0,
-                        is_attribution=is_attribution,
-                    ))
+                        fragments.append(_LineFragment(
+                            text=sent_text,
+                            quoted=quoted and not scare,
+                            italic=seg_italic,
+                            char_start=abs_start,
+                            char_end=abs_end,
+                            scare_quote=scare,
+                            scene_break_before=scene_break_before and region_idx == 0 and len(fragments) == 0,
+                            is_attribution=is_attribution,
+                            chapter=chapter_idx,
+                            paragraph=paragraph_idx,
+                        ))
 
     return fragments
 
@@ -742,62 +921,143 @@ def _assign_groups_and_tags(
     max_group_distance: int,
     global_line_start: int = 0,
 ) -> None:
-    """Assign group_id and tag_of (global line index) to fragments."""
-    group_id = 0
-    i = 0
-    while i < len(fragments):
-        frag = fragments[i]
+    """Assign group_id and tag_of (global line index) to fragments.
 
-        if frag.is_attribution:
-            # Attribution tag - may connect to previous/next quoted fragments
-            group_id += 1
-            frag.group_id = group_id
-            frag.tag_of = None  # Tags don't point to anything
-            i += 1
+    Each dialogue unit (quote + its attribution tag) gets its own group_id.
+    Internal attribution tags (between two quotes) cause both quotes to share
+    the same group_id since they share the same attribution tag.
+    """
+    # First, identify internal tags and which quotes they connect
+    # Map: internal_tag_fragment_idx -> (prev_quote_fragment_idx, next_quote_fragment_idx)
+    internal_tag_connections: dict[int, tuple[int, int]] = {}
+
+    # Find all quote fragments (non-scare) and internal attribution fragments
+    quote_frags: list[tuple[int, _LineFragment]] = []  # (frag_idx, frag)
+    internal_attr_frags: list[tuple[int, _LineFragment]] = []  # (frag_idx, frag)
+
+    for idx, frag in enumerate(fragments):
+        if frag.quoted and not frag.scare_quote:
+            quote_frags.append((idx, frag))
+        elif frag.is_attribution:
+            # Check if this attribution fragment corresponds to an internal tag
+            for tag in attribution_tags:
+                if tag.is_internal and tag.start >= frag.char_start and tag.end <= frag.char_end:
+                    internal_attr_frags.append((idx, frag))
+                    break
+
+    # Connect internal tags to surrounding quotes
+    for attr_idx, attr_frag in internal_attr_frags:
+        # Find quote before and after this internal tag
+        prev_quote_idx = None
+        next_quote_idx = None
+
+        # Previous quote (closest before the tag)
+        for q_idx, q_frag in reversed(quote_frags):
+            if q_frag.char_end <= attr_frag.char_start:
+                prev_quote_idx = q_idx
+                break
+
+        # Next quote (closest after the tag)
+        for q_idx, q_frag in quote_frags:
+            if q_frag.char_start >= attr_frag.char_end:
+                next_quote_idx = q_idx
+                break
+
+        if prev_quote_idx is not None and next_quote_idx is not None:
+            internal_tag_connections[attr_idx] = (prev_quote_idx, next_quote_idx)
+
+    # Now assign groups
+    group_id = 0
+    quote_group: dict[int, int] = {}  # fragment_idx -> group_id
+    quote_tag_of: dict[int, int] = {}  # fragment_idx -> tag_of (global index)
+    processed_quotes: set[int] = set()
+
+    # First, handle quotes connected by internal tags
+    # For each internal tag connection, assign the same group to both quotes
+    for attr_idx, (prev_q_idx, next_q_idx) in internal_tag_connections.items():
+        if prev_q_idx in processed_quotes or next_q_idx in processed_quotes:
+            continue  # Already processed
+
+        group_id += 1
+        current_group = group_id
+
+        # The tag_of for both quotes should be the internal tag fragment
+        tag_of_global = global_line_start + attr_idx
+
+        # Assign to both quotes
+        for q_idx in (prev_q_idx, next_q_idx):
+            q_frag = fragments[q_idx]
+            quote_group[q_idx] = current_group
+            quote_tag_of[q_idx] = tag_of_global
+            q_frag.group_id = current_group
+            q_frag.tag_of = tag_of_global
+            processed_quotes.add(q_idx)
+
+        # Also assign the internal tag fragment to this group
+        tag_frag = fragments[attr_idx]
+        tag_frag.group_id = current_group
+        tag_frag.tag_of = None
+
+    # Then, process remaining quotes (not connected via internal tags)
+    for q_idx, q_frag in quote_frags:
+        if q_idx in processed_quotes:
             continue
 
-        if frag.quoted and not frag.scare_quote:
-            # Start of a dialogue group
+        # Find best attribution tag for this quote
+        best_tag_idx = None
+        best_distance = max_group_distance + 1
+
+        for tag in attribution_tags:
+            distance = abs(tag.start - q_frag.char_start)
+            if distance <= max_group_distance and distance < best_distance:
+                # Find the fragment index for this tag
+                for j, f in enumerate(fragments):
+                    if f.char_start <= tag.start < f.char_end:
+                        best_tag_idx = j
+                        best_distance = distance
+                        break
+
+        global_tag_of = global_line_start + best_tag_idx if best_tag_idx is not None else None
+        best_tag_global_idx = global_line_start + best_tag_idx if best_tag_idx is not None else None
+
+        # Check if same tag as previous non-internal quote
+        current_group = None
+        prev_quote_group = None
+        prev_quote_tag_global = None
+        for p_q_idx, p_q_frag in reversed(quote_frags):
+            if p_q_frag.char_end <= q_frag.char_start and p_q_idx in quote_group:
+                prev_quote_group = quote_group[p_q_idx]
+                prev_quote_tag_global = quote_tag_of.get(p_q_idx)
+                break
+
+        if (prev_quote_tag_global is not None
+            and best_tag_global_idx is not None
+            and best_tag_global_idx == prev_quote_tag_global):
+            # Same attribution tag as previous quote (should be rare for non-internal)
+            current_group = prev_quote_group
+        else:
+            # New dialogue unit
             group_id += 1
             current_group = group_id
 
-            # Find the BEST attribution tag for this quote
-            # Prefer: post-tag immediately after, then pre-tag immediately before
-            best_tag_idx = None
-            best_distance = max_group_distance + 1
+        # Assign group to this quote fragment
+        quote_group[q_idx] = current_group
+        quote_tag_of[q_idx] = global_tag_of
+        q_frag.group_id = current_group
+        q_frag.tag_of = global_tag_of
 
-            for tag in attribution_tags:
-                distance = abs(tag.start - frag.char_start)
-                if distance <= max_group_distance and distance < best_distance:
-                    # Find the fragment index for this tag
-                    for j, f in enumerate(fragments):
-                        if f.char_start <= tag.start < f.char_end:
-                            best_tag_idx = j
-                            best_distance = distance
-                            break
+        # Assign group to the attribution tag fragment
+        if best_tag_idx is not None and best_tag_idx < len(fragments):
+            tag_frag = fragments[best_tag_idx]
+            if tag_frag.is_attribution:
+                tag_frag.group_id = current_group
+                tag_frag.tag_of = None
 
-            # Convert local tag_idx to global line index
-            global_tag_of = global_line_start + best_tag_idx if best_tag_idx is not None else None
-
-            # Assign group to this and following fragments until next non-dialogue
-            j = i
-            while j < len(fragments):
-                f = fragments[j]
-                if f.quoted and not f.scare_quote:
-                    f.group_id = current_group
-                    f.tag_of = global_tag_of
-                    j += 1
-                elif f.is_attribution and best_tag_idx is not None and j == best_tag_idx:
-                    f.group_id = current_group
-                    j += 1
-                else:
-                    break
-            i = j
-        else:
-            # Narration or scare quote - no group
+    # All other fragments get no group
+    for frag in fragments:
+        if not (frag.quoted and not frag.scare_quote) and not frag.is_attribution:
             frag.group_id = None
             frag.tag_of = None
-            i += 1
 
 
 # --------------------------------------------------------------------------- #
@@ -812,17 +1072,20 @@ def split_boundary(
     config = config or BoundaryConfig()
     verb_config = build_verb_config(config.custom_attribution_verbs)
 
-    all_lines: list[RawLine] = []
-    line_counter = 0
+    all_paragraph_fragments: list[list[_LineFragment]] = []
+    all_paragraph_attribution_tags: list[list[TagSpan]] = []
+    all_paragraph_infos: list[tuple[int, int, bool]] = []  # (chapter_idx, paragraph_idx, scene_break_before)
 
     for chapter in preprocess_result.chapters:
         # Carryover stack for unclosed quotes across paragraphs within this chapter
+        # Stores (closer_char, absolute_start_offset_in_chapter)
         carryover_stack: list[tuple[str, int]] = []
+        chapter_char_offset = 0
 
         for paragraph in chapter.paragraphs:
             # Find quote spans (with carryover from previous paragraph)
             quote_spans, carryover_stack = _find_quote_spans(
-                paragraph.text, config.quote_pairs, carryover_stack
+                paragraph.text, config.quote_pairs, carryover_stack, chapter_char_offset
             )
 
             # Scene breaks reset quote carryover
@@ -851,27 +1114,82 @@ def split_boundary(
                 max_group_distance=config.max_attribution_distance,
             )
 
-            # Assign groups and tag references (pass global line start for correct tag_of)
-            _assign_groups_and_tags(fragments, attribution_tags, config.max_attribution_distance, line_counter)
+            # Store for global group assignment later
+            all_paragraph_fragments.append(fragments)
+            all_paragraph_attribution_tags.append(attribution_tags)
+            all_paragraph_infos.append((chapter.index, paragraph.index, paragraph.scene_break_before))
 
-            # Convert to RawLine
-            for frag in fragments:
-                all_lines.append(RawLine(
-                    chapter=chapter.index,
-                    paragraph=paragraph.index,
-                    text=frag.text,
-                    quoted=frag.quoted,
-                    italic=frag.italic,
-                    char_start=frag.char_start,
-                    char_end=frag.char_end,
-                    scare_quote=frag.scare_quote,
-                    scene_break_before=frag.scene_break_before,
-                    group_id=frag.group_id,
-                    tag_of=frag.tag_of,
-                ))
-                line_counter += 1
+            chapter_char_offset += len(paragraph.text) + 1  # +1 for newline
 
-    return all_lines
+    # Pass 2: Convert fragments to RawLines with global indices, assign groups
+    return _finalize_lines(
+        all_paragraph_fragments,
+        all_paragraph_attribution_tags,
+        all_paragraph_infos,
+        config.max_attribution_distance,
+    )
+
+
+def _finalize_lines(
+    all_paragraph_fragments: list[list[_LineFragment]],
+    all_paragraph_attribution_tags: list[list[TagSpan]],
+    all_paragraph_infos: list[tuple[int, int, bool]],
+    max_group_distance: int,
+) -> list[RawLine]:
+    """Convert fragments to RawLines, assign global line indices, groups, and tag_of.
+
+    Group assignment is done per-paragraph since attribution tags are paragraph-local.
+    Group IDs are then renumbered globally to be unique across paragraphs.
+    """
+    raw_lines: list[RawLine] = []
+    global_group_counter = 0
+    global_line_counter = 0
+
+    for para_idx, (fragments, attr_tags, (ch_idx, p_idx, scene_break)) in enumerate(
+        zip(all_paragraph_fragments, all_paragraph_attribution_tags, all_paragraph_infos)
+    ):
+        # Update chapter/paragraph on fragments
+        for i, frag in enumerate(fragments):
+            frag.chapter = ch_idx
+            frag.paragraph = p_idx
+            # scene_break_before only on the FIRST fragment of this paragraph
+            frag.scene_break_before = scene_break and i == 0
+
+        # Assign groups within this paragraph (using local fragment indices)
+        _assign_groups_and_tags(fragments, attr_tags, max_group_distance, global_line_counter)
+
+        # Renumber group_ids to be globally unique
+        # Map local group_id -> global group_id
+        local_to_global_group: dict[int, int] = {}
+        for frag in fragments:
+            if frag.group_id is not None:
+                if frag.group_id not in local_to_global_group:
+                    global_group_counter += 1
+                    local_to_global_group[frag.group_id] = global_group_counter
+                frag.group_id = local_to_global_group[frag.group_id]
+
+            # tag_of is already a global line index from _assign_groups_and_tags
+            # (it uses global_line_start parameter)
+
+        # Convert fragments to RawLines
+        for frag in fragments:
+            raw_lines.append(RawLine(
+                chapter=frag.chapter,
+                paragraph=frag.paragraph,
+                text=frag.text,
+                quoted=frag.quoted,
+                italic=frag.italic,
+                char_start=frag.char_start,
+                char_end=frag.char_end,
+                scare_quote=frag.scare_quote,
+                scene_break_before=frag.scene_break_before,
+                group_id=frag.group_id,
+                tag_of=frag.tag_of,
+            ))
+
+        global_line_counter += len(fragments)
+
+    return raw_lines
 
 
 # --------------------------------------------------------------------------- #

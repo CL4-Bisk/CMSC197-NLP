@@ -13,7 +13,7 @@ classifier:
   batch_size: 16
 
 characters:
-  ner_model: "spacy_sm"       # "spacy_trf" | "spacy_sm" | "flair"
+  ner_model: "spacy_trf"      # "spacy_trf" | "spacy_sm" | "flair" (spacy_trf is more accurate)
   coref_model: "fastcoref"    # "fastcoref" | "lingmess"
   fuzzy_threshold: 85
   title_prefixes:             # Customize per novel genre
@@ -62,19 +62,39 @@ characters:
     - "prof"
     - "sir"
     - "madam"
-  attribution_window: 3
-  use_alternation: true
+  min_mentions_for_character: 2
+  narrator_detection: true
+  narrator_min_consistency: 0.8
 
-beats:
+boundary:
   sentence_splitter: "spacy"        # "spacy" | "pysbd"
-  quote_pairs:                      # Quote styles to detect
-    "“": "”"
-    '"': '"'
-    "«": "»"
+  quote_pairs:                      # Quote styles to detect (safe defaults only)
+    "“": "”"       # “ ” - curly double quotes
+    '"': '"'       # " " - straight double quotes
+    "«": "»"       # « » - guillemets
+    "「": "」"      # 「 」 - Japanese corner brackets
+    "『": "』"      # 『 』 - Japanese double corner brackets
+    "‹": "›"       # ‹ › - single guillemets
+    # REMOVED (cause false positives):
+    # "[": "]"       # [ ] - captures [System], [Quest], hashtags
+    # "»": "«"       # » « - reverse guillemets, rarely used
+    # "(": ")"       # ( ) - captures parentheticals like (quietly)
+    # "{": "}"       # { } - braces
+    # "《": "》"      # 《 》 - Chinese book title marks, not dialogue
+    # "〈": "〉"      # 〈 〉 - Chinese angle brackets, not dialogue
   custom_attribution_verbs: []      # Additional verbs beyond defaults
   max_attribution_distance: 200     # Max chars from quote to tag
   scare_quote_threshold: 4          # Score threshold for scare quotes
   scare_quote_max_tag_distance: 200 # Max distance to tag for scoring
+
+speaker:
+  attribution_window: 3
+  use_alternation: true
+  min_confidence: 0.7          # Minimum confidence to assign speaker (below = unknown)
+  # LLM fallback (future)
+  llm_fallback: false
+  llm_model: "gpt-4o-mini"
+  llm_confidence_threshold: 0.7
 
 cues:
   mention_linking:

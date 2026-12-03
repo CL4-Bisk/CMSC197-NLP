@@ -51,6 +51,13 @@ def _strip_titles(name: str, prefixes: tuple[str, ...]) -> str:
         lower = result.lower()
     for prefix in sorted(prefixes, key=len, reverse=True):
         if lower.startswith(prefix + " "):
+            # Special handling for "the": only strip if it's clearly an article
+            # before a full name (at least 2 tokens remaining), not a title like "The Doctor"
+            if prefix == "the":
+                remaining = result[len(prefix) + 1:].strip()
+                if len(remaining.split()) < 2:
+                    # Not a full name after "the" - likely a title like "The Doctor"
+                    continue
             return result[len(prefix) + 1:].strip()
         if lower == prefix:
             return ""
@@ -84,17 +91,6 @@ def _strip_nickname_suffixes(name: str) -> str:
             if lower.endswith(suffix + apos) and len(name) > len(suffix) + len(apos) + 1:
                 return name[:-(len(suffix) + len(apos))]
     return name
-
-
-def _first_person_ratio(paragraphs: list[Paragraph]) -> float:
-    if not paragraphs:
-        return 0.0
-    first_person = 0
-    for p in paragraphs:
-        words = set(re.findall(r"\b\w+\b", p.text.lower()))
-        if {"i", "my", "me", "mine"} & words:
-            first_person += 1
-    return first_person / len(paragraphs)
 
 
 def _is_pronoun(text: str) -> bool:
@@ -144,7 +140,10 @@ def _extract_entities_from_chapter(
     nlp,
     prefixes: tuple[str, ...],
 ) -> list[Mention]:
-    """Pass 1a: NER-based extraction (PERSON/PER entities)."""
+    """Pass 1a: NER-based extraction (PERSON/PER entities only).
+
+    Filters out ORG, GPE, LOC, and other non-person entity types.
+    """
     mentions: list[Mention] = []
 
     full_text = "\n\n".join(p.text for p in chapter.paragraphs)
@@ -159,7 +158,12 @@ def _extract_entities_from_chapter(
         char_offset += 2
 
     for ent in doc.ents:
+        # Only accept PERSON/PER labels
         if ent.label_ not in PERSON_LABELS:
+            continue
+        # Additional filter: reject entities that spaCy tagged as ORG/GPE/LOC
+        # even if they somehow got PERSON label (defense in depth)
+        if ent.label_ in {"ORG", "GPE", "LOC", "FAC", "EVENT", "PRODUCT", "WORK_OF_ART", "LAW", "LANGUAGE"}:
             continue
         start_para = char_to_para.get(ent.start_char)
         end_para = char_to_para.get(ent.end_char - 1)
@@ -175,8 +179,12 @@ def _extract_entities_from_chapter(
         ent_start_in_para = max(0, min(ent_start_in_para, len(para.text)))
         ent_end_in_para = max(0, min(ent_end_in_para, len(para.text)))
 
+        # Strip titles from entity text to get canonical name
+        # e.g., "The Marion Wheeler" -> "Marion Wheeler"
+        ent_text = _strip_titles(_strip_nickname_suffixes(ent.text), prefixes)
+
         mentions.append(Mention(
-            text=ent.text,
+            text=ent.text,  # Keep original text for mention
             chapter=chapter.index,
             paragraph=para.index,
             line_idx=0,
@@ -216,8 +224,13 @@ def _extract_proper_nouns_from_chapter(
             continue
         if token.dep_ not in PERSON_DEPS:
             continue
-        # Skip if already captured by NER (check if any ent covers this token)
+        # Skip if already captured by NER (PERSON entities)
         if any(ent.start <= token.idx < ent.end for ent in doc.ents if ent.label_ in PERSON_LABELS):
+            continue
+        # Skip if part of a non-person entity (ORG, GPE, LOC, etc.)
+        # This catches tokens like "Division" in "the Division" which is ORG
+        if any(ent.start <= token.idx < ent.end for ent in doc.ents
+               if ent.label_ not in PERSON_LABELS):
             continue
         # Heuristic: does this look like a name?
         if not _is_likely_name(token.text):
@@ -486,8 +499,10 @@ def _can_merge_names(name1: str, name2: str, prefixes: tuple[str, ...], threshol
         convention2 = _detect_name_convention(name2, prefixes)
 
         if convention2 == "western":
-            # Western: "Jim Falcon" -> single "jim" matches given name
-            return single == parts2[0].lower()
+            # Western: match EITHER given name (first) OR surname (last)
+            # e.g., "Wheeler" matches "Marion Wheeler" (surname)
+            # e.g., "Jim" matches "Jim Falcon" (given name)
+            return single == parts2[0].lower() or single == parts2[-1].lower()
         elif convention2 == "chinese":
             # Chinese: "Lin Feng" -> single "lin" is surname, DON'T match
             return False
@@ -497,7 +512,8 @@ def _can_merge_names(name1: str, name2: str, prefixes: tuple[str, ...], threshol
         convention1 = _detect_name_convention(name1, prefixes)
 
         if convention1 == "western":
-            return single == parts1[0].lower()
+            # Western: match EITHER given name (first) OR surname (last)
+            return single == parts1[0].lower() or single == parts1[-1].lower()
         elif convention1 == "chinese":
             return False
 
@@ -505,7 +521,7 @@ def _can_merge_names(name1: str, name2: str, prefixes: tuple[str, ...], threshol
     if len(parts1) == 1 and len(parts2) == 1:
         return parts1[0].lower() == parts2[0].lower()
 
-    # Case 4: One single, one multi but single didn't match first token
+    # Case 4: One single, one multi but single didn't match first/last token
     # Fall back to fuzzy for edge cases (nicknames, etc.)
     key1 = _normalize_for_matching(name1, prefixes)
     key2 = _normalize_for_matching(name2, prefixes)
@@ -631,16 +647,33 @@ def _cluster_aliases(
     return merged
 
 
+def _clean_alias(alias: str, prefixes: tuple[str, ...]) -> str:
+    """Clean trailing punctuation from aliases (――, 's, ’s, etc.)."""
+    # Strip leading possessives: 's, ’s
+    alias = re.sub(r"^['’]s\s+", "", alias)
+    # Strip trailing possessives: 's, ’s
+    alias = re.sub(r"['’]s\b", "", alias, flags=re.IGNORECASE)
+    # Strip trailing punctuation: ――, -, ', ’, .
+    alias = re.sub(r"[―\-'’\.]+$", "", alias)
+    # Strip titles
+    alias = _strip_titles(alias, prefixes)
+    # Strip nickname suffixes
+    alias = _strip_nickname_suffixes(alias)
+    return alias.strip()
+
+
 def _add_surname_aliases(
     characters: list[Character],
     prefixes: tuple[str, ...],
 ) -> list[Character]:
     """
-    Post-processing: add single-token surname mentions as aliases to full-name characters.
+    Post-processing: merge single-token surname mentions into full-name characters.
 
     For Western names: "Wheeler" -> "Marion Wheeler" (last token matches)
     For Chinese names: we DO NOT merge "Lin" with "Lin Feng" because it's ambiguous
-    (could be Lin Yue, Lin Wei, etc.). The test explicitly expects them separate.
+    (could be Lin Yue, Lin Wei, etc.).
+
+    Also cleans aliases of trailing punctuation (――, 's, etc.).
     """
     # Build maps: surname -> list of characters (Western only)
     western_surname_map: dict[str, list[Character]] = {}
@@ -654,6 +687,15 @@ def _add_surname_aliases(
                 surname = parts[-1].lower()
                 western_surname_map.setdefault(surname, []).append(char)
 
+    # First, clean all aliases
+    for char in characters:
+        cleaned_aliases = []
+        for alias in char.aliases:
+            cleaned = _clean_alias(alias, prefixes)
+            if cleaned and cleaned not in cleaned_aliases:
+                cleaned_aliases.append(cleaned)
+        char.aliases = cleaned_aliases
+
     # Process single-token characters (surname-only)
     for char in characters:
         stripped = _strip_titles(_strip_nickname_suffixes(char.canonical_name), prefixes)
@@ -665,7 +707,7 @@ def _add_surname_aliases(
             if token in western_surname_map:
                 matches = western_surname_map[token]
                 if len(matches) == 1:
-                    # Unique match - add as alias
+                    # Unique match - add as alias and merge
                     full_char = matches[0]
                     if char.canonical_name not in full_char.aliases:
                         full_char.aliases.append(char.canonical_name)
@@ -674,31 +716,159 @@ def _add_surname_aliases(
                     # Mark for removal
                     char.kind = "merged"
                     continue
+                elif len(matches) > 1:
+                    # Multiple characters share this surname
+                    # Merge to the one with the most mentions (likely the main character)
+                    matches_sorted = sorted(matches, key=lambda c: c.mention_count(), reverse=True)
+                    top = matches_sorted[0]
+
+                    # If the surname-only character has more mentions than the top full-name character,
+                    # it's almost certainly the same person (e.g., "Wheeler" 203 > "Marion Wheeler" 79)
+                    if char.mention_count() > top.mention_count():
+                        full_char = top
+                        if char.canonical_name not in full_char.aliases:
+                            full_char.aliases.append(char.canonical_name)
+                        full_char.mentions.extend(char.mentions)
+                        char.kind = "merged"
+                        continue
+
+                    # Otherwise, only merge if top has significantly more mentions than second (3x)
+                    second = matches_sorted[1] if len(matches_sorted) > 1 else None
+                    if second is None or top.mention_count() >= 3 * second.mention_count():
+                        full_char = top
+                        if char.canonical_name not in full_char.aliases:
+                            full_char.aliases.append(char.canonical_name)
+                        full_char.mentions.extend(char.mentions)
+                        char.kind = "merged"
+                        continue
 
     # Filter out merged characters
     return [c for c in characters if c.kind != "merged"]
+
+
+# Common non-person words that spaCy transformer model might still mislabel as PERSON
+# This is a MINIMAL safety net for known model errors - most cases are handled by
+# NER entity label filtering (ORG/GPE/LOC) and POS-based extraction entity span checks.
+# We keep this very permissive - downstream stages (speaker attribution) will naturally
+# filter out non-characters since they won't have dialogue lines.
+_NON_PERSON_WORDS = frozenset({
+    # Known transformer model errors
+    "keter",      # SCP object class, consistently labeled PERSON
+    "god",        # Often labeled PERSON; context-dependent (character vs concept)
+})
+
+
+def _filter_non_person_characters(
+    characters: list[Character],
+    prefixes: tuple[str, ...],
+) -> list[Character]:
+    """Filter out characters that are likely organizations, locations, or common nouns."""
+    filtered = []
+    for char in characters:
+        # Never filter out narrator or role characters
+        if char.kind in {"narrator", "role"}:
+            filtered.append(char)
+            continue
+
+        # Clean the canonical name for checking
+        stripped = _strip_titles(_strip_nickname_suffixes(char.canonical_name), prefixes)
+        normalized = _normalize_for_matching(char.canonical_name, prefixes)
+
+        # Check if the entire normalized name is a known non-person word
+        if normalized in _NON_PERSON_WORDS:
+            continue
+
+        # Check if all parts of a multi-word name are non-person words
+        parts = stripped.split()
+        if len(parts) > 1 and all(p.lower() in _NON_PERSON_WORDS for p in parts):
+            continue
+
+        # Single-word names that are common nouns
+        if len(parts) == 1 and parts[0].lower() in _NON_PERSON_WORDS:
+            continue
+
+        # Check aliases too - if all aliases are non-person words, filter
+        alias_words = set()
+        for alias in char.aliases:
+            alias_clean = _clean_alias(alias, prefixes)
+            alias_norm = _normalize_for_matching(alias_clean, prefixes)
+            if alias_norm:
+                alias_words.update(alias_norm.split())
+
+        if alias_words and all(w in _NON_PERSON_WORDS for w in alias_words):
+            continue
+
+        filtered.append(char)
+
+    return filtered
 
 
 # --------------------------------------------------------------------------- #
 # Narrator Detection
 # --------------------------------------------------------------------------- #
 
+def _first_person_ratio(paragraphs: list[Paragraph]) -> float:
+    """Calculate ratio of paragraphs containing first-person pronouns."""
+    if not paragraphs:
+        return 0.0
+    first_person = 0
+    for p in paragraphs:
+        words = set(re.findall(r"\b\w+\b", p.text.lower()))
+        if {"i", "my", "me", "mine"} & words:
+            first_person += 1
+    return first_person / len(paragraphs)
+
+
 def _detect_narrator(
     chapters: list[Chapter],
     characters: list[Character],
     min_consistency: float,
 ) -> Optional[Character]:
+    """
+    Detect first-person narrator by checking both narration and dialogue.
+
+    Strategy:
+    1. Check narration paragraphs for first-person ratio
+    2. Check dialogue for first-person patterns ("I said", "I thought", etc.)
+    3. If strong evidence, create narrator character
+    """
     narration_paras = []
+    dialogue_paras = []
+
     for ch in chapters:
         for para in ch.paragraphs:
-            if "“" not in para.text and "”" not in para.text and '"' not in para.text:
+            has_quotes = "“" in para.text or "”" in para.text or '"' in para.text
+            if has_quotes:
+                dialogue_paras.append(para)
+            else:
                 narration_paras.append(para)
 
-    if not narration_paras:
+    # Check narration for first-person
+    narration_ratio = _first_person_ratio(narration_paras) if narration_paras else 0.0
+
+    # Check dialogue for first-person attribution patterns
+    # Look for patterns like "I said", "I asked", "I thought", "I muttered", etc.
+    dialogue_first_person = 0
+    dialogue_total = 0
+    for para in dialogue_paras:
+        dialogue_total += 1
+        # Look for "I [verb]" patterns in dialogue tags
+        if re.search(r'\bI\s+(?:said|asked|thought|muttered|whispered|shouted|replied|answered|responded|exclaimed|declared|continued|added|wondered|mused|pondered|realized|remembered|recalled)\b', para.text, re.I):
+            dialogue_first_person += 1
+
+    dialogue_ratio = dialogue_first_person / dialogue_total if dialogue_total > 0 else 0.0
+
+    # Combined score: weighted average
+    total_paras = len(narration_paras) + len(dialogue_paras)
+    if total_paras == 0:
         return None
 
-    ratio = _first_person_ratio(narration_paras)
-    if ratio < min_consistency:
+    combined_ratio = (
+        narration_ratio * len(narration_paras) +
+        dialogue_ratio * len(dialogue_paras)
+    ) / total_paras
+
+    if combined_ratio < min_consistency:
         return None
 
     narrator = Character(
@@ -710,6 +880,18 @@ def _detect_narrator(
         first_person=True,
     )
     return narrator
+
+
+def _first_person_ratio(paragraphs: list[Paragraph]) -> float:
+    """Calculate ratio of paragraphs containing first-person pronouns."""
+    if not paragraphs:
+        return 0.0
+    first_person = 0
+    for p in paragraphs:
+        words = set(re.findall(r"\b\w+\b", p.text.lower()))
+        if {"i", "my", "me", "mine"} & words:
+            first_person += 1
+    return first_person / len(paragraphs)
 
 
 # --------------------------------------------------------------------------- #
@@ -790,6 +972,9 @@ def build_inventory(
 
     # 5b. Add surname aliases (post-clustering pass)
     characters = _add_surname_aliases(characters, prefixes)
+
+    # 5c. Filter out likely non-person characters (organizations, locations, common nouns)
+    characters = _filter_non_person_characters(characters, prefixes)
 
     # 6. Narrator detection
     narrator = None
