@@ -1,23 +1,24 @@
-"""Tests for Pipeline 1 v2, Stage 2: Line Splitting (Corpus B)."""
+"""Tests for Pipeline 1 v2, Stage 2: Line Splitting / Boundary Detection (Corpus B)."""
 import pytest
 
 from src.converterv2.c0_preprocess import preprocess, PreprocessConfig
 from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-from src.converterv2.c2_beats import (
-    split_beats,
-    BeatsConfig,
+from src.converterv2.c2_boundary import (
+    split_boundary,
+    BoundaryConfig,
     _find_quote_spans,
     _find_attribution_tags,
     _is_scare_quote,
     _is_legitimate_short_dialogue,
+    QuoteSpan,
 )
 from src.converterv2.models import RawLine
-from src.converterv2.attribution_verbs import build_verb_config
+from src.converterv2.constants import build_verb_config
 
 
-def run_beats(text: str, cfg: BeatsConfig | None = None) -> list[RawLine]:
+def run_beats(text: str, cfg: BoundaryConfig | None = None) -> list[RawLine]:
     prep = preprocess(text, is_text=True)
-    return split_beats(prep, cfg)
+    return split_boundary(prep, cfg)
 
 
 # --------------------------------------------------------------------------- #
@@ -115,7 +116,6 @@ def test_find_attribution_no_false_positive():
 # --------------------------------------------------------------------------- #
 
 def test_scare_quote_single_word_no_tag():
-    from src.converterv2.c2_beats import QuoteSpan
     span = QuoteSpan(text="whatever", quoted=True, start=0, end=8,
                      opener='"', closer='"', depth=1)
     italic = [False] * 20
@@ -126,7 +126,6 @@ def test_scare_quote_single_word_no_tag():
 
 
 def test_scare_quote_so_called():
-    from src.converterv2.c2_beats import QuoteSpan
     span = QuoteSpan(text="so-called expert", quoted=True, start=0, end=16,
                      opener='"', closer='"', depth=1)
     italic = [False] * 20
@@ -169,7 +168,7 @@ def test_NOT_scare_quote_with_tag():
 # Full Pipeline Integration
 # --------------------------------------------------------------------------- #
 
-def test_split_beats_simple_dialogue():
+def test_split_boundary_simple_dialogue():
     text = (
         "Chapter 1\n\n"
         'Lin Feng said, "I will win."\n\n'
@@ -182,7 +181,7 @@ def test_split_beats_simple_dialogue():
     assert quoted[1].text == "Good luck."
 
 
-def test_split_beats_group_id_assigned():
+def test_split_boundary_group_id_assigned():
     text = (
         "Chapter 1\n\n"
         '"Hello," he said, "world."'
@@ -194,7 +193,7 @@ def test_split_beats_group_id_assigned():
     assert quoted[0].group_id is not None
 
 
-def test_split_beats_tag_of_points_to_attribution():
+def test_split_boundary_tag_of_points_to_attribution():
     text = (
         "Chapter 1\n\n"
         '"Hello," he said.'
@@ -207,7 +206,7 @@ def test_split_beats_tag_of_points_to_attribution():
     assert quoted[0].tag_of is not None
 
 
-def test_split_beats_scare_quote_flagged():
+def test_split_boundary_scare_quote_flagged():
     text = (
         "Chapter 1\n\n"
         'He called it a "necessary evil" and left.'
@@ -219,7 +218,7 @@ def test_split_beats_scare_quote_flagged():
     assert scare[0].quoted is False  # scare quotes are not treated as quoted
 
 
-def test_split_beats_italic_preserved():
+def test_split_boundary_italic_preserved():
     text = (
         "Chapter 1\n\n"
         "*I must go,* he thought."
@@ -230,9 +229,9 @@ def test_split_beats_italic_preserved():
     assert len(italic_lines) >= 1
 
 
-def test_split_beats_custom_quote_pairs():
+def test_split_boundary_custom_quote_pairs():
     """Test that custom quote pairs work."""
-    cfg = BeatsConfig(quote_pairs={"«": "»", "‘": "’"})
+    cfg = BoundaryConfig(quote_pairs={"«": "»", "‘": "’"})
     text = (
         "Chapter 1\n\n"
         '«Hello world.»\n\n'
@@ -243,7 +242,7 @@ def test_split_beats_custom_quote_pairs():
     assert len(quoted) == 2
 
 
-def test_split_beats_scene_break_before():
+def test_split_boundary_scene_break_before():
     text = (
         "Chapter 1\n\n"
         "First paragraph.\n\n"
@@ -256,20 +255,20 @@ def test_split_beats_scene_break_before():
     assert any(b.scene_break_before for b in second_para_lines)
 
 
-def test_split_beats_sentence_splitting():
+def test_split_boundary_sentence_splitting():
+    """Quoted dialogue is kept as ONE line (not split by sentence)."""
     text = (
         "Chapter 1\n\n"
         '"Hello. How are you?" she asked.'
     )
     beats = run_beats(text)
     quoted = [b for b in beats if b.quoted and not b.scare_quote]
-    # Should split into two sentences
-    assert len(quoted) == 2
-    assert quoted[0].text == "Hello."
-    assert quoted[1].text == "How are you?"
+    # Quoted dialogue kept as one line (not split by sentence)
+    assert len(quoted) == 1
+    assert quoted[0].text == "Hello. How are you?"
 
 
-def test_split_beats_narration_split():
+def test_split_boundary_narration_split():
     text = (
         "Chapter 1\n\n"
         "Lin Feng walked down the path. The wind blew cold."
@@ -279,7 +278,7 @@ def test_split_beats_narration_split():
     assert len(narr) == 2
 
 
-def test_split_beats_mixed_quote_narration():
+def test_split_boundary_mixed_quote_narration():
     text = (
         "Chapter 1\n\n"
         '"I will win," Lin Feng declared, drawing his sword.'
@@ -292,7 +291,7 @@ def test_split_beats_mixed_quote_narration():
     assert len(narr) >= 1
 
 
-def test_split_beats_no_box_cap():
+def test_split_boundary_no_box_cap():
     """Verify long lines are NOT capped (box capping is later stage)."""
     long_dialogue = '"' + "A" * 500 + '" he said.'
     text = f"Chapter 1\n\n{long_dialogue}"
@@ -302,8 +301,8 @@ def test_split_beats_no_box_cap():
     assert len(quoted) >= 1
 
 
-def test_split_beats_custom_config():
-    cfg = BeatsConfig(sentence_splitter="spacy", scare_quote_threshold=10)
+def test_split_boundary_custom_config():
+    cfg = BoundaryConfig(sentence_splitter="spacy", scare_quote_threshold=10)
     text = 'Chapter 1\n\nHe said "whatever".'
     beats = run_beats(text, cfg)
     scare = [b for b in beats if b.scare_quote]

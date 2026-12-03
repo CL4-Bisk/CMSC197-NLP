@@ -3,7 +3,7 @@ import pytest
 
 from src.converterv2.c0_preprocess import preprocess
 from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-from src.converterv2.c2_beats import split_beats
+from src.converterv2.c2_boundary import split_boundary
 from src.converterv2.c3_cues import (
     annotate_cues,
     CuesConfig,
@@ -22,7 +22,7 @@ def run_full_pipeline(text: str) -> tuple:
     """Run Stage 0 -> 1 -> 2 -> 3."""
     prep = preprocess(text, is_text=True)
     inv = build_inventory(prep, CharacterConfig(min_mentions_for_character=1))
-    beats = split_beats(prep)
+    beats = split_boundary(prep)
     cfg = load_config("configs/pipeline1.yaml")
     cues = annotate_cues(beats, inv, cfg.cues)
     return prep, inv, beats, cues
@@ -97,13 +97,13 @@ def test_detect_time_none():
 # --------------------------------------------------------------------------- #
 
 def test_find_mention_candidates_quoted():
-    from src.converterv2.c2_beats import split_beats
+    from src.converterv2.c2_boundary import split_boundary
     from src.converterv2.config import load_config
 
     text = 'Chapter 1\n\nLin Feng said, "I will win."'
     prep = preprocess(text, is_text=True)
     inv = build_inventory(prep, CharacterConfig(min_mentions_for_character=1))
-    beats = split_beats(prep)
+    beats = split_boundary(prep)
     cfg = load_config("configs/pipeline1.yaml")
 
     # Find the attribution line (contains "Lin Feng")
@@ -116,13 +116,13 @@ def test_find_mention_candidates_quoted():
 
 
 def test_find_mention_candidates_narration():
-    from src.converterv2.c2_beats import split_beats
+    from src.converterv2.c2_boundary import split_boundary
     from src.converterv2.config import load_config
 
     text = "Chapter 1\n\nLin Feng stood in the courtyard."
     prep = preprocess(text, is_text=True)
     inv = build_inventory(prep, CharacterConfig(min_mentions_for_character=1))
-    beats = split_beats(prep)
+    beats = split_boundary(prep)
     cfg = load_config("configs/pipeline1.yaml")
 
     line = beats[0]
@@ -134,13 +134,13 @@ def test_find_mention_candidates_narration():
 
 
 def test_find_mention_candidates_italic():
-    from src.converterv2.c2_beats import split_beats
+    from src.converterv2.c2_boundary import split_boundary
     from src.converterv2.config import load_config
 
     text = "Chapter 1\n\n*I must go,* Lin thought."
     prep = preprocess(text, is_text=True)
     inv = build_inventory(prep, CharacterConfig(min_mentions_for_character=1))
-    beats = split_beats(prep)
+    beats = split_boundary(prep)
     cfg = load_config("configs/pipeline1.yaml")
 
     line = beats[0]  # *I must go,*
@@ -152,13 +152,13 @@ def test_find_mention_candidates_italic():
 
 
 def test_find_mention_candidates_scare_quote():
-    from src.converterv2.c2_beats import split_beats
+    from src.converterv2.c2_boundary import split_boundary
     from src.converterv2.config import load_config
 
     text = 'Chapter 1\n\nHe called it a "necessary evil".'
     prep = preprocess(text, is_text=True)
     inv = build_inventory(prep, CharacterConfig(min_mentions_for_character=1))
-    beats = split_beats(prep)
+    beats = split_boundary(prep)
     cfg = load_config("configs/pipeline1.yaml")
 
     # Find the scare quote line
@@ -347,7 +347,7 @@ def test_cues_no_characters():
     text = "Chapter 1\n\nThe sword fell. The wind blew."
     prep = preprocess(text, is_text=True)
     inv = build_inventory(prep, CharacterConfig(min_mentions_for_character=1))
-    beats = split_beats(prep)
+    beats = split_boundary(prep)
     cfg = load_config("configs/pipeline1.yaml")
     cues = annotate_cues(beats, inv, cfg.cues)
 

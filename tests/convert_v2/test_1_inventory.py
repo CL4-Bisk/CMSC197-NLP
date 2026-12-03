@@ -233,7 +233,7 @@ def test_surname_no_merge_chinese():
 
 @pytest.mark.slow
 def test_first_name_merge_with_nickname():
-    """Emilia and Emilia-tan should merge (nickname suffix stripped)."""
+    """Emilia and Emilia-tan should merge (nickname suffix stripped in aliases)."""
     text = (
         "Chapter 1\n\n"
         "Emilia smiled.\n\n"
@@ -245,8 +245,13 @@ def test_first_name_merge_with_nickname():
     emilia_chars = [c for c in inventory.characters if "Emilia" in c.canonical_name]
     assert len(emilia_chars) == 1
     emilia = emilia_chars[0]
+    # Aliases are cleaned (nickname suffixes stripped)
     assert "Emilia" in emilia.aliases
-    assert "Emilia-tan" in emilia.aliases
+    assert "Emilia-tan" not in emilia.aliases  # cleaned to "Emilia"
+    # But mention preserves original text
+    mention_texts = [m.text for m in emilia.mentions]
+    assert "Emilia" in mention_texts
+    assert "Emilia-tan" in mention_texts
 
 
 @pytest.mark.slow
