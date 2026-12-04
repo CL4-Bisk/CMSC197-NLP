@@ -628,7 +628,8 @@ def _find_attribution_tags(
 
     # Check for colon attribution (Name: "dialogue")
     # Pattern: word(s) followed by colon, immediately before quote
-    colon_pattern = re.compile(r'(\b[\w\s\-\']+\w)\s*:\s*$')
+    # Also matches non-word prefixes like "???: " or "???:" for unknown speakers
+    colon_pattern = re.compile(r'(\b[\w\s\-\']+\w|[^\w\s]{1,5})\s*:\s*$')
     for qspan in quote_spans:
         if qspan.depth > 1:
             continue

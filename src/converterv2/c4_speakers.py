@@ -70,6 +70,11 @@ def _extract_speaker_from_tag(text: str, characters: list[Character], last_speak
     if pronoun_match_ws and last_speakers:
         return last_speakers[-1]
 
+    # Check for explicit unknown speaker marker (???:, ???, etc.) - return None to fall through to "unknown"
+    unknown_pattern = re.compile(r'^\??\s*:\s*$')
+    if unknown_pattern.match(text):
+        return None
+
     # Then check for name-based tags
     for pattern, tag_type in _SPEAKER_PATTERNS:
         match = pattern.search(text)
@@ -79,6 +84,9 @@ def _extract_speaker_from_tag(text: str, characters: list[Character], last_speak
             char_id = _match_candidate_to_character(candidate, characters)
             if char_id:
                 return char_id
+            # If candidate looks like an unknown marker but wasn't caught above
+            if re.match(r'^\??$', candidate):
+                return None
     return None
 
 
@@ -217,6 +225,12 @@ def assign_speakers(
                                 break
                         if speaker_id:
                             break
+
+            # If we have an explicit attribution tag but couldn't resolve it, mark as unknown
+            has_explicit_tag = cl.raw_line.group_id is not None and cl.raw_line.tag_of is not None
+            if speaker_id is None and has_explicit_tag:
+                method = "unknown"
+                confidence = 0.0
 
             # Apply min_confidence threshold
             if speaker_id is not None and confidence < config.min_confidence:
