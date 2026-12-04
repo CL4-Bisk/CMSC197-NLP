@@ -77,8 +77,9 @@ class PreprocessConfig:
     single_newline_paragraphs: bool = False   # treat \n as paragraph break
     drop_noise: bool = True                   # enable noise/promo removal
     extra_noise_patterns: tuple[str, ...] = () # custom regex patterns
-    quote_pairs: dict[str, str] = {...}       # quote style pairs
 ```
+
+*Note: `quote_pairs` is defined in `BoundaryConfig` (Stage 2) where it's used for quote detection.*
 
 ---
 

@@ -32,7 +32,7 @@ Raw Input (txt/html/epub/folder)
          │
          ▼
 ┌──────────────────────────────────────┐
-│ c2_beats: Line Splitting (Corpus B)  │  ✅ COMPLETE
+│ c2_boundary: Line Splitting (Corpus B)  │  ✅ COMPLETE
 │ • Quote boundary detection           │
 │ • Sentence splitting (spaCy/pySBD)   │
 │ • Attribution tag grouping (group_id, tag_of) │
@@ -53,11 +53,11 @@ Raw Input (txt/html/epub/folder)
          │
          ▼
 ┌──────────────────────────────────────┐
-│ c4_attribution: Speaker Assignment   │  ← NEXT
-│ • Tag parsing (pre/post quote)       │
-│ • Grammatical subject                │
+│ c4_speakers: Speaker Assignment      │  ✅ COMPLETE
+│ • Tag parsing (pre/post/colon)       │
+│ • Grammatical subject extraction     │
 │ • Coref + alternation fallback       │
-│ • LLM for low-confidence             │
+│ • LLM fallback for low-confidence    │
 └──────────────────────────────────────┘
          │
          ▼
@@ -114,8 +114,9 @@ Raw Input (txt/html/epub/folder)
 |-------|--------|-------|--------|
 | **c0_preprocess** | `src/converterv2/c0_preprocess.py` | 67 | ✅ |
 | **c1_inventory** | `src/converterv2/c1_inventory.py` | 15 integration | ✅ |
-| **c2_beats** | `src/converterv2/c2_beats.py` | 32 | ✅ |
+| **c2_boundary** | `src/converterv2/c2_boundary.py` | 32 | ✅ |
 | **c3_cues** | `src/converterv2/c3_cues.py` | 25 | ✅ |
+| **c4_speakers** | `src/converterv2/c4_speakers.py` | 40+ | ✅ |
 
 > **Note:** `c0b_clean_names` module exists (`src/converterv2/c0b_clean_names.py`) but is **not used in the pipeline**. NER runs on original text for accuracy; cleaning logic is applied internally during alias normalization only.
 
@@ -141,16 +142,32 @@ characters:
   narrator_detection: true
   narrator_min_consistency: 0.8
 
-beats:
+boundary:
   sentence_splitter: "spacy"        # "spacy" | "pysbd"
   quote_pairs:                      # Quote styles to detect
     "“": "”"
     '"': '"'
     "«": "»"
+    "「": "」"
+    "『": "』"
+    "[": "]"
+    "‹": "›"
+    "»": "«"
+    "(": ")"
+    "{": "}"
+    "《": "》"
+    "〈": "〉"
   custom_attribution_verbs: []      # Additional verbs beyond defaults
   max_attribution_distance: 200     # Max chars from quote to tag
   scare_quote_threshold: 4          # Score threshold for scare quotes
   scare_quote_max_tag_distance: 200 # Max distance to tag for scoring
+
+speaker:
+  attribution_window: 3
+  use_alternation: true
+  llm_fallback: false
+  llm_model: "gpt-4o-mini"
+  llm_confidence_threshold: 0.7
 
 cues:
   mention_linking:
@@ -194,7 +211,7 @@ CharacterInventory
   └── mention_index: list[Mention]    # sorted by chapter/para/offset
        │
        ▼
-Corpus B (RawLine list from c2_beats)
+Corpus B (RawLine list from c2_boundary)
   ├── quoted, italic, scare_quote flags
   ├── group_id + tag_of (quote-attribution groups)
   └── char offsets preserved
@@ -204,6 +221,11 @@ Corpus C (CuedLine list from c3_cues)
   ├── mentions → CharacterInventory.registry
   ├── loc_cue / time_cue + inheritance
   └── pov_character tracking
+       │
+       ▼
+Corpus D (AttributedLine list from c4_speakers)
+  ├── speaker_id + confidence + method
+  └── preserves full CuedLine chain
 ```
 
 ---
@@ -212,7 +234,6 @@ Corpus C (CuedLine list from c3_cues)
 
 | Stage | Purpose | Key Challenge |
 |-------|---------|---------------|
-| **c4_attribution** | Speaker assignment | Grammatical subject parsing + LLM fallback |
 | **c5_dialoguing** | Speech normalization | Reported→direct conversion |
 | **c6_emotions** | Emotion tagging | Transformer + NRC hybrid |
 | **c7_segmenter** | Scenario/event bounds | Cue-based hard bounds + embeddings |
@@ -226,9 +247,10 @@ Corpus C (CuedLine list from c3_cues)
 |-------|----------------|
 | c0_preprocess | `trafilatura`, `charset_normalizer`, `zipfile`, `xml.etree`, `re` |
 | c1_inventory | `spacy` (NER/POS), `rapidfuzz`, `fastcoref` (optional), `re` |
-| c2_beats | `spacy` (sentencizer) / `pysbd` (optional), `rapidfuzz` |
+| c2_boundary | `spacy` (sentencizer) / `pysbd` (optional), `rapidfuzz` |
 | c3_cues | `sentence-transformers` (embedding fallback), `numpy` |
-| c4+ (planned) | `transformers` (emotions) |
+| c4_speakers | `rapidfuzz` |
+| c5+ (planned) | `transformers` (emotions) |
 
 ---
 
@@ -240,6 +262,7 @@ PYTHONPATH=. pytest tests/convert_v2/test_0_preprocess.py -v
 PYTHONPATH=. pytest tests/convert_v2/test_1_inventory.py -v
 PYTHONPATH=. pytest tests/convert_v2/test_2_beats.py -v
 PYTHONPATH=. pytest tests/convert_v2/test_3_cues.py -v
+PYTHONPATH=. pytest tests/convert_v2/test_4_speakers.py -v
 
 # Integration tests (require spaCy models)
 PYTHONPATH=. pytest tests/convert_v2/ -v -m slow
@@ -247,4 +270,12 @@ PYTHONPATH=. pytest tests/convert_v2/ -v -m slow
 
 ---
 
-*See `docs_v2/STAGE_0_PREPROCESS.md`, `docs_v2/STAGE_1_INVENTORY.md`, `docs_v2/STAGE_2_BEATS.md`, and `docs_v2/STAGE_3_CUES.md` for detailed per-stage documentation.*
+## Next Stage Input
+
+`list[AttributedLine]` (Corpus D) feeds **Stage 5 (c5_dialoguing)**:
+- `speaker_id` + `speaker_conf` → classify narration/spoken/thought
+- `speaker_method` → quality signal for downstream
+- `cued_line.raw_line.group_id` / `tag_of` → merge quotes with tags
+- `cued_line.mentions` → emotion context
+
+*See `docs_v2/STAGE_0_PREPROCESS.md`, `docs_v2/STAGE_1_INVENTORY.md`, `docs_v2/STAGE_2_BOUNDARY.md`, `docs_v2/STAGE_3_CUES.md`, and `docs_v2/STAGE_4_SPEAKERS.md` for detailed per-stage documentation.*

@@ -9,172 +9,239 @@
 
 ## Purpose
 
-Build a complete character inventory from the preprocessed corpus using a **three-pass linguistic pipeline** — extracting candidates via NER/POS, expanding them with context affixes, then clustering into canonical characters with stable IDs.
+Build a complete character inventory from the preprocessed corpus using a **multi-pass linguistic pipeline** — extracting candidates via NER/POS, optionally resolving coreferences, extracting role mentions, clustering aliases with convention-aware matching, filtering non-persons, and detecting the narrator.
 
 ---
 
-## Three-Pass Architecture
+## Pipeline Flow (9 Steps)
 
 ```
 PreprocessResult (chapters + paragraphs)
          │
          ▼
-┌──────────────────────────────────────┐
-│ PASS 1: Candidate Extraction         │
-│ • NER: spaCy PERSON on original text │
-│ • POS: PROPN as nsubj/dobj/pobj      │
-│ • Output: Mention list with offsets  │
-└──────────────────────────────────────┘
+┌─────────────────────────────────────────────┐
+│ STEP 1–2: NER + POS Extraction (1 pass/ch)  │
+│ • NER: spaCy PERSON/PER entities            │
+│ • POS: PROPN with person-like deps (nsubj,  │
+│   dobj, appos, conj) — skips non-person     │
+│   entity spans (ORG/GPE/LOC)                │
+│ • Output: Mention list with para offsets    │
+└─────────────────────────────────────────────┘
          │
          ▼
-┌──────────────────────────────────────┐
-│ PASS 2: Affix Expansion              │
-│ • Scan ±50 chars context             │
-│ • Prefixes: titles, honorifics       │
-│ • Suffixes: JP (-tan/-chan) / KR     │
-│ • Compounds: adjacent PROPN          │
-│ • Output: expanded Mention list      │
-└──────────────────────────────────────┘
+┌─────────────────────────────────────────────┐
+│ STEP 3: Coreference Resolution (optional)   │
+│ • fastcoref / LingMess per chapter          │
+│ • Links pronouns to existing characters     │
+│ • Adds Mention(is_pronoun=True, resolved_to)│
+│ • Never creates new characters              │
+└─────────────────────────────────────────────┘
          │
          ▼
-┌──────────────────────────────────────┐
-│ PASS 3: Clustering & Canonicalization│
-│ • Affix decomposition matching       │
-│ • Convention-aware fuzzy fallback    │
-│ • Canonical = fullest form           │
-└──────────────────────────────────────┘
+┌─────────────────────────────────────────────┐
+│ STEP 4: Role Extraction                     │
+│ • Regex patterns on narration paragraphs    │
+│   (skips paragraphs with quotes)            │
+│ • Creates kind="role" characters            │
+└─────────────────────────────────────────────┘
          │
          ▼
-┌──────────────────────────────────────┐
-│ PASS 3b: Surname Aliases (Post)      │
-│ • Western: Wheeler → Marion Wheeler  │
-│ • Chinese: NOT merged (ambiguity)    │
-└──────────────────────────────────────┘
+┌─────────────────────────────────────────────┐
+│ STEP 5: Alias Clustering                    │
+│ • Two-pass: affix decomp → fuzzy fallback   │
+│ • Progressive dict: merged aliases          │
+│   immediately available for next matches    │
+└─────────────────────────────────────────────┘
+         │
+         ▼
+┌─────────────────────────────────────────────┐
+│ STEP 5b: Surname Aliases (Western only)     │
+│ • Single-token surname → unique full-name   │
+│ • Chinese: NOT merged (ambiguity preserved) │
+└─────────────────────────────────────────────┘
+         │
+         ▼
+┌─────────────────────────────────────────────┐
+│ STEP 5c: Non-Person Filtering               │
+│ • Deny-list: {keter, god} (known spaCy      │
+│   transformer errors)                       │
+│ • Filters if ALL name+alias tokens in list  │
+│ • Preserves kind="narrator", "role"         │
+└─────────────────────────────────────────────┘
+         │
+         ▼
+┌─────────────────────────────────────────────┐
+│ STEP 6: Narrator Detection                  │
+│ • Checks narration + dialogue for 1st-person│
+│ • Narration: "I/my/me/mine" in paragraph    │
+│ • Dialogue: tags like "I said", "I thought" │
+│ • Weighted ratio ≥ threshold → narrator     │
+└─────────────────────────────────────────────┘
+         │
+         ▼
+┌─────────────────────────────────────────────┐
+│ STEP 7–9: Filter, Registry, Sort            │
+│ • min_mentions_for_character (keeps narrator)│
+│ • Build registry: alias_lower → Character   │
+│ • Sort mention_index by (ch, para, offset)  │
+└─────────────────────────────────────────────┘
 ```
 
 ---
 
-## Pass 1: Candidate Extraction (`_extract_candidates`)
+## Step 1–2: NER + POS Extraction
 
 **Input:** `PreprocessResult.chapters` (list of Chapter with Paragraph)
 
-**Methods:**
-1. **NER:** spaCy `PERSON` / `PER` entities on full chapter text
-2. **POS:** `PROPN` tokens with dependency `nsubj`, `nsubjpass`, `dobj`, `pobj`, `appos`, `conj`
+**Single spaCy pass per chapter** — builds `char_to_para` map once, runs NER + POS on full chapter text.
 
-**Mapping to Paragraphs:**
-- Character offsets in full chapter text → paragraph index via `char_to_para` map
-- Mentions retain: `text`, `chapter`, `paragraph`, `char_start`, `char_end`, `is_pronoun=False`
+### NER Path (`_extract_entities_from_chapter`)
+- spaCy `PERSON` / `PER` entities **only** — explicitly filters out ORG, GPE, LOC, FAC, EVENT, PRODUCT, WORK_OF_ART, LAW, LANGUAGE
+- Maps entity character offsets → paragraph index via `char_to_para`
+- Strips titles + nickname suffixes from entity text for canonical form:
+  - `"The Marion Wheeler"` → `"Marion Wheeler"`
+  - `"Emilia-tan"` → `"Emilia"`
 
-**Output:** `list[Mention]` — initial candidates
+### POS Path (`_extract_proper_nouns_from_chapter`)
+- Catches names NER misses (e.g., "Subaru" tagged as ORG)
+- Filters: `token.pos_ == "PROPN"` AND `token.dep_ in PERSON_DEPS` (nsubj, dobj, iobj, appos, conj, nsubjpass, pobj)
+- Skips tokens already inside a PERSON entity span
+- Skips tokens inside **non-person** entity spans (ORG/GPE/LOC) — prevents "Division" in "the Division" from being extracted
+- Heuristic `_is_likely_name()`:
+  - Capitalized, no digits, no special chars (except apostrophe, hyphen)
+  - Not all-caps acronym (len > 2)
+  - Not Japanese quote artifacts (`「`, `『`, `《`, `〈`)
 
----
-
-## Pass 2: Affix Expansion (`_expand_with_affixes`)
-
-**For each mention, scans ±50 char context window:**
-
-| Affix Type | Detection | Example |
-|------------|-----------|---------|
-| **Title Prefix** | Before mention, in `TITLE_PREFIXES_WITH_PERIODS` | `"Young Master Lin"` from `"Lin"` |
-| **Nickname Suffix** | After mention, in `NICKNAME_SUFFIXES` | `"Emilia-tan"` from `"Emilia"` |
-| **Compound Name** | Next token capitalized | `"Marion Wheeler"` from `"Marion"` |
-
-**Title Prefixes (from config):**
-- Xianxia: `young master`, `senior brother`, `sect master`, `daoist`, `elder`, `patriarch`, `venerable`, `immortal`, `cultivator`
-- General: `mr`, `mrs`, `ms`, `dr`, `prof`, `sir`, `madam`, `prince`, `princess`, `emperor`, `general`
-- **With periods:** `dr.`, `mr.`, `mrs.`, `ms.`, `prof.`, `rev.`, `fr.`, `sr.`, `br.`
-- **Japanese:** `san`, `chan`, `kun`, `sensei`, `sama`, `senpai`, `nii-san`, `nee-san`, `oniisan`, `oneesan`, `tan`, `chin`, `rin`
-- **Korean:** `ssi`, `nim`, `gun`, `yang`, `oppa`, `unnie`, `hyung`, `noona`, `sunbae`, `hubae`
-
-**Nickname Suffixes:**
-`tan`, `chan`, `kun`, `san`, `sama`, `sempai`, `senpai`, `sensei`, `chin`, `rin`, `nyan`, `pyon`, `maru`, `cchi`, `cchan`
-
-**Output:** Expanded `list[Mention]` (includes original + affixed variants)
+**Output:** `list[Mention]` with `text`, `chapter`, `paragraph`, `char_start`, `char_end`, `is_pronoun=False`
 
 ---
 
-## Pass 3: Clustering & Canonicalization (`_cluster_aliases`)
+## Step 3: Coreference Resolution (`_resolve_coreferences`)
 
-### Step 1: Build Initial Characters
-- Normalize each mention: `_normalize_for_matching()` → strips titles + nickname suffixes + punctuation
-- Group by normalized key → one `Character` per key
-- Each `Character` gets: `id` (stable hash), `canonical_name`, `aliases`, `mentions`, `kind="named"`
-
-### Step 2: Progressive Clustering
-For each character, try to merge subsequent characters:
-
-**Priority 1: Affix Decomposition Matching (`_match_by_affix_decomposition`)**
-```
-Candidate "Young Master Lin"
-→ strip titles → "Lin" → matches existing "Lin Feng"
-→ MERGE
-```
-
-```
-Candidate "Emilia-tan"
-→ strip suffixes → "Emilia" → matches existing "Emilia"
-→ MERGE
-```
-
-**Priority 2: Convention-Aware Fuzzy Fallback (`_can_merge_names`)**
-
-| Case | Logic |
-|------|-------|
-| Both multi-token | `fuzz.ratio(normalized) ≥ threshold` |
-| Single + multi (Western) | Single token = first token of multi (`Jim` → `Jim Falcon`) |
-| Single + multi (Chinese) | **No merge** (`Lin` ≠ `Lin Feng`) |
-| Both single | Exact match only |
-
-**Name Convention Detection (`_detect_name_convention`):**
-- Checks first token against `COMMON_CHINESE_SURNAMES` (100+ surnames) + `COMPOUND_CHINESE_SURNAMES`
-- If first token in list → "chinese" (Surname Given)
-- Else → "western" (Given Surname)
-
-**Canonical Name Selection:**
-- Score = `(token_count, -char_length, -has_leading_possessive, -has_possessive, -has_title, -has_suffix)` — prefers shortest, fullest form
-- `"Emilia"` (1 token) > `"Emilia-tan"` (2 tokens with suffix) > `"Emilia-tan's"` (possessive)
-
-### Step 3: Post-Clustering Surname Aliases (`_add_surname_aliases`)
-
-**Western only:** Single-token surname → unique full-name match
-- `Wheeler` → `Marion Wheeler` (if unique) ✅
-- `Kim` → `Paul Kim` (if unique) ✅
-
-**Chinese: NO MERGE** (ambiguity preserved)
-- `Lin` stays separate from `Lin Feng` / `Lin Yue`
-- Resolved at **Stage 4 (Attribution)** via context
-
----
-
-## Optional: Coreference Resolution
-
-**Config:** `coref_model: "fastcoref" | "lingmess" | "none"`
+**Config:** `coref_model: "fastcoref" | "lingmess" | "none"` (default: `"fastcoref"`)
 
 **Flow:**
-1. Run `fastcoref` per chapter on full text
-2. For each cluster: find longest non-pronoun antecedent
-3. Match antecedent to existing character via normalized aliases
-4. Add pronoun mentions to that character with `resolved_to=char.id`, `is_pronoun=True`
+1. Run coref model per chapter on full text
+2. For each cluster: find longest non-pronoun span → antecedent
+3. Normalize antecedent → match to existing character via alias dict
+4. Add pronoun mentions to that character:
+   - `Mention(is_pronoun=True, resolved_to=character.id)`
 5. **Never creates new characters** — only links pronouns to existing
 
 ---
 
-## Role Extraction (`_extract_role_mentions`)
+## Step 4: Role Extraction (`_extract_role_mentions`)
 
-**Patterns (narration paragraphs only — no quotes):**
+**Patterns (from config, default `DEFAULT_ROLE_PATTERNS`):**
 - `the elder`, `the master`, `sect master`, `the guard`, `a guard`, `a servant`
 - `sect master`, `clan leader`, `family head`, `tribe chief`
+
+**Only runs on narration paragraphs** (skips paragraphs containing `"“"`, `"”"`, or `'"'`)
 
 **Creates characters with `kind="role"`** — distinct from `kind="named"`
 
 ---
 
-## Narrator Detection (`_detect_narrator`)
+## Step 5: Alias Clustering (`_cluster_aliases`)
 
-**Scans narration paragraphs (no quotes):**
-- Counts paragraphs containing `{"i", "my", "me", "mine"}`
-- Ratio ≥ `narrator_min_consistency` (default 0.8) → creates narrator
+### Step 5.1: Build Initial Characters
+- Normalize each mention: `_normalize_for_matching()` → strips titles + nickname suffixes + possessives + punctuation → lowercase
+- Group by normalized key → one `Character` per key
+- Each `Character` gets: `id` (stable hash), `canonical_name`, `aliases`, `mentions`, `kind="named"`
+
+### Step 5.2: Progressive Clustering (Two-Pass Matching)
+
+For each character, try to merge subsequent unmerged characters:
+
+#### Pass 1: Affix Decomposition Matching (`_match_by_affix_decomposition`)
+```
+Candidate "Young Master Lin"
+→ strip titles → "Lin" → matches existing "Lin Feng"
+→ MERGE
+
+Candidate "Emilia-tan"
+→ strip suffixes → "Emilia" → matches existing "Emilia"
+→ MERGE
+
+Candidate "Mr. Smith"
+→ strip titles → "Smith" → matches existing "John Smith"
+→ MERGE
+```
+- Tries: exact normalized → strip titles → strip suffixes → strip titles+suffixes
+- On match: adds candidate to cluster, **updates char_dict immediately** (progressive)
+
+#### Pass 2: Convention-Aware Fuzzy Fallback (`_can_merge_names`)
+
+| Case | Logic |
+|------|-------|
+| Both multi-token | `fuzz.ratio(normalized) ≥ threshold` |
+| Single + multi (Western) | Single token = first **OR** last token of multi (`Jim` → `Jim Falcon`; `Wheeler` → `Marion Wheeler`) |
+| Single + multi (Chinese) | **No merge** (`Lin` ≠ `Lin Feng`) |
+| Both single | Exact match only |
+
+**Name Convention Detection (`_detect_name_convention`):**
+- Checks first token against `COMMON_CHINESE_SURNAMES` (100+) + `COMPOUND_CHINESE_SURNAMES`
+- If first token in list → `"chinese"` (Surname Given)
+- Else → `"western"` (Given Surname)
+
+### Step 5.3: Canonical Name Selection
+From all mention texts in cluster, score each form:
+```
+Score = (token_count, -char_length, -has_leading_possessive,
+         -has_possessive, -has_title, -has_suffix)
+```
+Prefers: more tokens → shorter length → no leading `'s` → no possessive → no title prefix → no nickname suffix
+
+Example: `"Emilia"` (1 token, 6 chars) > `"Emilia-tan"` (2 tokens with suffix) > `"Emilia-tan's"` (possessive)
+
+---
+
+## Step 5b: Surname Aliases (`_add_surname_aliases`)
+
+**Western only:** Builds `surname → [characters]` map for multi-token Western names.
+
+- Single-token surname character → unique full-name match: `Wheeler` → `Marion Wheeler` ✅
+- Multiple share surname: merges to one with most mentions (or 3× gap over runner-up)
+- **Chinese: NO MERGE** — `Lin` stays separate from `Lin Feng` / `Lin Yue`; resolved at Stage 4 via context
+
+**Also cleans all aliases** of trailing punctuation (`――`, `-`, `'`, `’`, `.`), leading possessives, titles, nickname suffixes.
+
+---
+
+## Step 5c: Non-Person Filtering (`_filter_non_person_characters`)
+
+**Minimal deny-list** (known spaCy transformer errors):
+```python
+_NON_PERSON_WORDS = {"keter", "god"}
+```
+
+**Filters if:**
+- Entire normalized name is in deny-list
+- All tokens of multi-word name are in deny-list
+- Single-word name is in deny-list
+- **All** alias tokens are in deny-list
+
+**Preserves:** `kind="narrator"`, `kind="role"` (never filtered)
+
+*Design note: Most non-person entities (ORG/GPE/LOC) are already caught by NER label filtering and POS entity-span checks. This is a safety net for model-specific errors.*
+
+---
+
+## Step 6: Narrator Detection (`_detect_narrator`)
+
+**Scans narration paragraphs (no quotes) + dialogue paragraphs:**
+
+| Source | Check |
+|--------|-------|
+| Narration | Paragraph contains `{"i", "my", "me", "mine"}` |
+| Dialogue | Tags matching `I (said\|asked\|thought\|muttered\|whispered\|shouted\|replied\|answered\|responded\|exclaimed\|declared\|continued\|added\|wondered\|mused\|pondered\|realized\|remembered\|recalled)` |
+
+**Weighted combined ratio:**
+```
+combined = (narration_ratio × narration_paras + dialogue_ratio × dialogue_paras) / total_paras
+```
+
+If `combined ≥ narrator_min_consistency` (default 0.8) → creates narrator character:
 - `kind="narrator"`, `first_person=True`, `id="char_<hash('narrator')>"`
 
 ---
@@ -193,6 +260,16 @@ class CharacterConfig:
     narrator_detection: bool = True
     narrator_min_consistency: float = 0.8
 ```
+
+| Field | Purpose |
+|-------|---------|
+| `ner_model` | `"spacy_sm"` (fast) or `"spacy_trf"` (accurate, heavy) |
+| `coref_model` | `"fastcoref"` / `"lingmess"` / `"none"` to disable |
+| `fuzzy_threshold` | rapidfuzz ratio for fallback matching (0–100) |
+| `title_prefixes` | Prefixes to strip (includes periods: `dr.`, `mr.`, etc.) |
+| `min_mentions_for_character` | Filters rare characters (narrator exempt) |
+| `role_patterns` | Regex patterns for role extraction |
+| `narrator_min_consistency` | Threshold for narrator detection (0–1) |
 
 ---
 
@@ -242,6 +319,8 @@ class Mention:
     "marion wheeler": Character(...),
     "marion": Character(...),
     "wheeler": Character(...),       # surname alias (Western)
+    "young master lin": Character(...),
+    "emilia": Character(...),
 }
 ```
 
@@ -252,11 +331,13 @@ class Mention:
 | Decision | Rationale |
 |----------|-----------|
 | **Stable IDs** | `hash(canonical_name)[:8]` → same name = same ID across runs/pipelines |
-| **Canonical = fullest** | Most tokens → most informative for downstream |
+| **Canonical = fullest (scored)** | Most tokens, shortest length → most informative for downstream |
 | **Chinese surnames unmerged** | `Lin` ambiguous → resolved at attribution with context |
 | **Pronouns not in aliases** | Coref links pronouns to existing chars only |
 | **Affix decomposition first** | Linguistic structure > fuzzy similarity |
-| **Canonical > frequency** | "Young Master Lin" (3 tokens) > "Lin Feng" (2) even if less frequent |
+| **Progressive char_dict** | Newly merged aliases immediately available for subsequent matches |
+| **NER label filtering** | Primary defense vs orgs/locations; deny-list is minimal safety net |
+| **Narrator kept at 0 mentions** | First-person narration may have no name mentions |
 
 ---
 
@@ -303,6 +384,7 @@ PYTHONPATH=. pytest tests/convert_v2/test_1_inventory.py -v -m slow
 # - Role extraction: the elder, a guard
 # - Narrator: first-person detection
 # - Stable IDs: cross-run consistency
+# - Non-person filtering: keter, god
 ```
 
 ---
@@ -319,7 +401,7 @@ PYTHONPATH=. pytest tests/convert_v2/test_1_inventory.py -v -m slow
 
 ## Next Stage Input
 
-`CharacterInventory` feeds **Stage 2 (c2_beats)**:
+`CharacterInventory` feeds **Stage 2 (c2_boundary)**:
 - `registry` → O(1) speaker lookup
 - `mention_index` → character positions for cue linking
 - `characters` → known speakers for attribution

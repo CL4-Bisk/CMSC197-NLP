@@ -1,8 +1,8 @@
 # Pipeline 1 v2 Progress Summary
 
-**Date:** 2026-12-02  
-**Branch:** pipeline-1  
-**Status:** Stages 0-3 Complete (135 tests passing)
+**Date:** 2026-12-04  
+**Branch:** pipeline-1-revised  
+**Status:** Stages 0-4 Complete (175+ tests passing)
 
 ---
 
@@ -18,10 +18,11 @@ Pipeline 1 v2 is a complete rewrite of the Web Novel → VNScript converter with
 |-------|--------|--------|-------|--------|
 | **c0_preprocess** | `src/converterv2/c0_preprocess.py` | Corpus A (Chapter + Paragraph) | 67 | ✅ |
 | **c1_inventory** | `src/converterv2/c1_inventory.py` | CharacterInventory | 15 integration | ✅ |
-| **c2_beats** | `src/converterv2/c2_beats.py` | Corpus B (RawLine) | 32 | ✅ |
+| **c2_boundary** | `src/converterv2/c2_boundary.py` | Corpus B (RawLine) | 32 | ✅ |
 | **c3_cues** | `src/converterv2/c3_cues.py` | Corpus C (CuedLine) | 25 | ✅ |
+| **c4_speakers** | `src/converterv2/c4_speakers.py` | Corpus D (AttributedLine) | 40+ | ✅ |
 
-**Total: 135 tests passing**
+**Total: 175+ tests passing**
 
 ---
 
@@ -46,7 +47,7 @@ c1_inventory: CharacterInventory
   Output: CharacterInventory
          │
          ▼
-c2_beats: Corpus B (RawLine)
+c2_boundary: Corpus B (RawLine)
   • Quote boundary detection
   • Sentence splitting (spaCy/pySBD)
   • Attribution tag grouping (group_id, tag_of)
@@ -63,6 +64,14 @@ c3_cues: Corpus C (CuedLine)
   • POV tracking (explicit + inherited)
   • Inheritance + scene break reset
   Output: list[CuedLine]
+         │
+         ▼
+c4_speakers: Corpus D (AttributedLine)
+  • Tag parsing (pre/post/colon)
+  • Grammatical subject extraction
+  • Coref + alternation fallback
+  • LLM fallback (config-gated)
+  Output: list[AttributedLine]
 ```
 
 ---
@@ -94,6 +103,7 @@ c3_cues: Corpus C (CuedLine)
 - `group_id` + `tag_of` linking quotes to attribution tags
 - Scare quote detection (scoring: single word, no tag, "so-called", etc.)
 - Italic boundary splitting (`*thought*`)
+- Multi-paragraph quote carryover with same-character continuation logic
 
 ### 5. Stage 3: Cue Annotation
 - Mention linking via weighted registry lookup (quoted=10, italic=8, narration=3)
@@ -101,6 +111,12 @@ c3_cues: Corpus C (CuedLine)
 - Time cues: phrase matching (5 TimeOfDay categories)
 - POV tracking from italic/monologue lines
 - Inheritance + hard reset at scene breaks
+
+### 6. Stage 4: Speaker Attribution
+- Cascade of 5 strategies: explicit tag → coref → nearest → alternation → context
+- Confidence scoring with configurable threshold (default 0.7)
+- Full lineage preserved (AttributedLine → CuedLine → RawLine)
+- LLM fallback gated by config
 
 ---
 
@@ -119,9 +135,15 @@ characters:
   fuzzy_threshold: 85
   min_mentions_for_character: 2
 
-beats:
+boundary:
   sentence_splitter: "spacy"
   scare_quote_threshold: 4
+
+speaker:
+  attribution_window: 3
+  use_alternation: true
+  min_confidence: 0.7
+  llm_fallback: false
 
 cues:
   mention_linking:
@@ -151,26 +173,29 @@ cues:
 
 ### Source Code
 - `src/converterv2/config.py` — All stage configs (frozen dataclasses)
+- `src/converterv2/constants.py` — Shared constants (verbs, prefixes, quote pairs, etc.)
 - `src/converterv2/models.py` — Corpus A/B/C/D/E data classes
 - `src/converterv2/c0_preprocess.py` — Stage 0
 - `src/converterv2/c0b_clean_names.py` — Stage 0.5 (created, not used in pipeline)
 - `src/converterv2/c1_inventory.py` — Stage 1
-- `src/converterv2/c2_beats.py` — Stage 2
+- `src/converterv2/c2_boundary.py` — Stage 2 (renamed from c2_beats)
 - `src/converterv2/c3_cues.py` — Stage 3
-- `src/converterv2/attribution_verbs.py` — Shared verb lists
+- `src/converterv2/c4_speakers.py` — Stage 4 (renamed from c4_attribution)
 
 ### Tests
 - `tests/convert_v2/test_0_preprocess.py` (67 tests)
 - `tests/convert_v2/test_1_inventory.py` (15 integration)
 - `tests/convert_v2/test_2_beats.py` (32 tests)
 - `tests/convert_v2/test_3_cues.py` (25 tests)
+- `tests/convert_v2/test_4_speakers.py` (40+ tests)
 
 ### Documentation
 - `docs_v2/PIPELINE_OVERVIEW.md` — Complete pipeline overview
 - `docs_v2/STAGE_0_PREPROCESS.md` — Stage 0 details
 - `docs_v2/STAGE_1_INVENTORY.md` — Stage 1 details (fixed: NER on original text)
-- `docs_v2/STAGE_2_BEATS.md` — Stage 2 details
+- `docs_v2/STAGE_2_BOUNDARY.md` — Stage 2 details (renamed from STAGE_2_BEATS.md)
 - `docs_v2/STAGE_3_CUES.md` — Stage 3 details
+- `docs_v2/STAGE_4_SPEAKERS.md` — Stage 4 details
 
 ---
 
@@ -178,7 +203,6 @@ cues:
 
 | Stage | Purpose | Key Challenge |
 |-------|---------|---------------|
-| **c4_attribution** | Speaker assignment | Grammatical subject parsing + LLM fallback |
 | **c5_dialoguing** | Speech normalization | Reported→direct conversion |
 | **c6_emotions** | Emotion tagging | Transformer + NRC hybrid |
 | **c7_segmenter** | Scenario/event bounds | Cue-based hard bounds + embeddings |
@@ -197,6 +221,17 @@ PYTHONPATH=. pytest tests/convert_v2/test_0_preprocess.py -v
 PYTHONPATH=. pytest tests/convert_v2/test_1_inventory.py -v
 PYTHONPATH=. pytest tests/convert_v2/test_2_beats.py -v
 PYTHONPATH=. pytest tests/convert_v2/test_3_cues.py -v
+PYTHONPATH=. pytest tests/convert_v2/test_4_speakers.py -v
 ```
 
 ---
+
+## Resuming Work
+
+To continue from this session:
+1. Checkout branch: `git checkout pipeline-1-revised`
+2. All tests pass: `PYTHONPATH=. pytest tests/convert_v2/`
+3. Next stage: **c5_dialoguing** (Speech Normalization)
+   - Input: Corpus D (AttributedLine) + CharacterInventory
+   - Uses: kind classification (narration/spoken/thought), tag stripping, quote merging, reported→direct
+   - Output: Corpus E (DialogueLine)

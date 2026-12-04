@@ -68,7 +68,7 @@ Resolve overlapping matches (keep highest score)
 | `italic_thought` | 8 | Thinker names in monologue |
 | `narration` | 0 (default) / 3 (YAML) | General narration mentions |
 | `scare_quote` | -5 | Suppress false positives |
-| `near_attribution_tag` | +5 | Bonus if near `he said` etc. |
+| `near_attribution_tag` | +5 | Bonus if near `he said` etc. (line has `tag_of`) |
 
 **Overlap Resolution:**
 - Sort by (start_offset, -score)
@@ -85,17 +85,51 @@ Resolve overlapping matches (keep highest score)
 **Keyword Dictionary** (`SETTING_KEYWORDS`):
 ```python
 {
-    "sect courtyard": ["sect", "courtyard", "plaza", "training ground"],
-    "alchemy lab": ["alchemy", "pill", "cauldron", "furnace", "elixir"],
-    "forest at night": ["forest at night", "dark woods", "moonlit forest"],
-    "forest day": ["forest day", "sunlit forest", "daytime woods"],
-    # ... 30+ settings
+    "sect courtyard": ["sect", "courtyard", "plaza", "training ground", "disciplinary hall", "main hall"],
+    "training ground": ["training ground", "practice field", "sparring", "martial arena"],
+    "alchemy lab": ["alchemy", "pill", "cauldron", "furnace", "elixir", "herb", "pill hall", "pill room"],
+    "spirit beast forest": ["forest", "beast", "spirit beast", "woods", "trees", "ancient forest"],
+    "ancient ruins": ["ruins", "ancient", "relic", "remains", "crumbling"],
+    "secret realm": ["secret realm", "hidden realm", "pocket dimension", "trial ground"],
+    "cultivation cave": ["cave", "cavern", "grotto", "cultivation chamber", "meditation cave"],
+    "meditation chamber": ["meditation", "chamber", "quiet room", "seclusion"],
+    "auction house": ["auction", "auction house", "bidding", "treasure pavilion"],
+    "scripture pavilion": ["scripture", "pavilion", "library", "archive", "scroll", "technique"],
+    "grand hall": ["grand hall", "main hall", "throne room", "great hall"],
+    "throne room": ["throne", "dais", "imperial court", "audience hall"],
+    "imperial palace": ["imperial", "palace", "forbidden city", "emperor"],
+    # General settings
+    "forest at night": ["forest at night", "dark woods", "moonlit forest", "night forest", "nighttime forest"],
+    "forest day": ["forest day", "sunlit forest", "daytime woods", "day forest"],
+    "mountain path": ["mountain", "path", "trail", "peak", "cliff", "summit"],
+    "city street": ["city", "street", "market street", "avenue", "boulevard"],
+    "restaurant": ["restaurant", "tea house", "teahouse", "wine shop", "inn"],
+    "inn bedroom": ["inn", "bedroom", "room", "lodging", "guest room"],
+    "tavern": ["tavern", "pub", "bar", "alehouse"],
+    "market": ["market", "bazaar", "stalls", "merchant"],
+    "battlefield": ["battlefield", "battle", "war", "frontline", "combat"],
+    "cave": ["cave", "cavern", "underground", "tunnel"],
+    "river": ["river", "stream", "creek", "water"],
+    "lake": ["lake", "pond", "pool", "water"],
+    "cliff": ["cliff", "precipice", "edge", "overlook"],
+    "valley": ["valley", "ravine", "canyon", "gorge"],
+    "desert": ["desert", "sand", "dunes", "wasteland"],
+    "snowfield": ["snow", "ice", "frozen", "glacier", "tundra"],
+    # Indoor
+    "bedroom": ["bedroom", "bedchamber", "sleeping"],
+    "study": ["study", "office", "workspace"],
+    "meeting room": ["meeting", "conference", "council"],
+    "dining hall": ["dining", "mess hall", "cafeteria", "feast"],
+    "library": ["library", "archive", "books", "scrolls"],
+    "laboratory": ["lab", "laboratory", "workshop", "forge"],
+    "prison cell": ["prison", "cell", "dungeon", "jail"],
+    "dungeon": ["dungeon", "cellar", "basement", "underground"],
 }
 ```
 
 **Algorithm:**
 - Lowercase line text
-- Find all matching keywords
+- Find all matching keywords via reverse index (`_KEYWORD_TO_SETTING`)
 - Return setting with longest matching keyword (most specific)
 
 ### 2.2 Embedding Fallback (`_detect_setting_embedding`)
@@ -106,6 +140,7 @@ Resolve overlapping matches (keep highest score)
 - Encode line text with `all-MiniLM-L6-v2`
 - Cosine similarity to pre-computed setting embeddings
 - Return best if similarity ≥ `embedding_threshold` (default 0.65)
+- Skips if text < 10 chars
 
 ### 2.3 Inheritance
 
@@ -134,11 +169,18 @@ if raw_line.scene_break_before:
 **Phrase Dictionary** (`TIME_PHRASES`):
 ```python
 {
-    TimeOfDay.MORNING: ["dawn", "sunrise", "early morning", "break of day", ...],
-    TimeOfDay.DAY: ["midday", "noon", "broad daylight", "high sun", ...],
-    TimeOfDay.AFTERNOON: ["afternoon", "late afternoon", "mid-afternoon", ...],
-    TimeOfDay.SUNSET: ["sunset", "dusk", "twilight", "golden hour", ...],
-    TimeOfDay.NIGHT: ["night", "midnight", "darkness", "moonlight", ...],
+    TimeOfDay.MORNING: ["dawn", "sunrise", "early morning", "morning light", "first light",
+                        "break of day", "crack of dawn", "dewy morning", "morning mist",
+                        "mid-morning", "late morning"],
+    TimeOfDay.DAY: ["midday", "noon", "daytime", "broad daylight", "high sun",
+                    "sun high"],
+    TimeOfDay.AFTERNOON: ["afternoon", "late afternoon", "mid-afternoon", "waning afternoon",
+                          "early evening", "afternoon sun"],
+    TimeOfDay.SUNSET: ["sunset", "dusk", "twilight", "evening", "sun set", "golden hour",
+                       "fading light", "dim light", "nightfall approaches", "vesper"],
+    TimeOfDay.NIGHT: ["night", "midnight", "darkness", "pitch black", "moonlight",
+                      "starlight", "dead of night", "late night", "deep night",
+                      "witching hour", "small hours"],
 }
 ```
 
@@ -161,13 +203,15 @@ if raw_line.italic:
         pov_character = current_pov  # Inherit from narration focus
 ```
 
-**Narration Focus Tracking:**
+**Narration Focus Tracking (updates `current_pov` but doesn't set `pov_character` on non-italic lines):**
 ```python
 if mentions and not raw_line.italic:
-    current_pov = mentions[0].resolved_to  # Update from narration
+    current_pov = mentions[0].resolved_to  # Update internal tracking
 ```
 
 **Scene Break Reset:** `current_pov = None`
+
+**Key behavior:** Only italic lines get `pov_character` set in output. Narration lines update the internal `current_pov` tracker but don't expose it as `pov_character` (prevents narration focus from being confused with explicit POV).
 
 ---
 
@@ -269,16 +313,20 @@ class CuedLine:
 ```python
 from src.converterv2.c0_preprocess import preprocess
 from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-from src.converterv2.c2_beats import split_beats
+from src.converterv2.c2_boundary import split_boundary
 from src.converterv2.c3_cues import annotate_cues, CuesConfig
 from src.converterv2.config import load_config
 
 # Full pipeline
 prep = preprocess("novel.txt")
 inv = build_inventory(prep, CharacterConfig())
-beats = split_beats(prep)
+beats = split_boundary(prep)
 cfg = load_config("configs/pipeline1.yaml")
 cues = annotate_cues(beats, inv, cfg.cues)
+
+# Convenience: run Stage 0 + 1 + 2 + 3 in one call
+from src.converterv2.c3_cues import preprocess_to_cues
+cues, inventory = preprocess_to_cues("novel.txt")
 
 # Access
 for cl in cues:
@@ -349,7 +397,7 @@ PYTHONPATH=. pytest tests/convert_v2/ -v
 
 ## Next Stage Input
 
-`list[CuedLine]` feeds **Stage 4 (c4_attribution)**:
+`list[CuedLine]` feeds **Stage 4 (c4_speakers)**:
 - `mentions` → character candidates for speaker attribution
 - `loc_cue` / `time_cue` → context for attribution confidence
 - `pov_character` → prior for coreference resolution
