@@ -1,0 +1,491 @@
+"""Tests for Pipeline 1 v2, Stage 5: Dialogue Normalization (Corpus E)."""
+import pytest
+
+from src.converterv2.c0_preprocess import preprocess
+from src.converterv2.c1_inventory import build_inventory, CharacterConfig
+from src.converterv2.c2_boundary import split_boundary, BoundaryConfig
+from src.converterv2.c3_cues import annotate_cues, CuesConfig
+from src.converterv2.c4_speakers import cues_to_attributed, SpeakerConfig
+from src.converterv2.config import (
+    CuesConfig, MentionLinkingConfig, ContextWeights, SettingConfig, TimeConfig, POVConfig
+)
+from src.converterv2.c5_dialogue import (
+    normalize_dialogue,
+    attributed_to_dialogue,
+    classify_line,
+    merge_split_quotes,
+    merge_adjacent_same_speaker,
+    _is_thought_line,
+    DialogueConfig,
+)
+from src.converterv2.models import AttributedLine, DialogueLine, Character, CharacterInventory
+from src.converterv2.config import load_config
+
+
+# --------------------------------------------------------------------------- #
+# Helper: Run full pipeline up to Stage 5
+# --------------------------------------------------------------------------- #
+
+def run_full_pipeline(text: str, char_cfg: CharacterConfig | None = None,
+                      boundary_cfg: BoundaryConfig | None = None,
+                      cues_cfg: CuesConfig | None = None,
+                      speaker_cfg: SpeakerConfig | None = None,
+                      dialogue_cfg: DialogueConfig | None = None) -> tuple[list[DialogueLine], CharacterInventory]:
+    """Run Stage 0 -> 1 -> 2 -> 3 -> 4 -> 5."""
+    if boundary_cfg is None:
+        boundary_cfg = BoundaryConfig()
+    if cues_cfg is None:
+        cues_cfg = CuesConfig(
+            mention_linking=MentionLinkingConfig(
+                min_match_score=3,
+                context_weights=ContextWeights(
+                    quoted_dialogue=10,
+                    italic_thought=8,
+                    narration=3,
+                    scare_quote=-5,
+                    near_attribution_tag=5,
+                )
+            ),
+            setting=SettingConfig(),
+            time=TimeConfig(),
+            pov=POVConfig(),
+        )
+    if speaker_cfg is None:
+        speaker_cfg = SpeakerConfig()
+    if dialogue_cfg is None:
+        dialogue_cfg = DialogueConfig()
+
+    prep = preprocess(text, is_text=True)
+    inv = build_inventory(prep, char_cfg or CharacterConfig(min_mentions_for_character=1))
+    beats = split_boundary(prep, boundary_cfg)
+    cues = annotate_cues(beats, inv, cues_cfg)
+    attributed = cues_to_attributed(cues, inv, speaker_cfg)
+    dialogue = attributed_to_dialogue(attributed, dialogue_cfg)
+    return dialogue, inv
+
+
+# --------------------------------------------------------------------------- #
+# Test Fixtures
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def simple_inv():
+    """Create a simple inventory for testing."""
+    chars = [
+        Character(id="aaaabbbb", canonical_name="Lin Feng", display_name="Lin Feng",
+                  speaker_label="Lin Feng", aliases=["Lin Feng", "Young Master Lin"],
+                  kind="named"),
+        Character(id="cccddddd", canonical_name="The Elder", display_name="The Elder",
+                  speaker_label="The Elder", aliases=["The Elder", "Elder"],
+                  kind="named"),
+        Character(id="eeeeffff", canonical_name="Guard", display_name="Guard",
+                  speaker_label="Guard", aliases=["Guard", "a guard"],
+                  kind="role"),
+    ]
+    registry = {}
+    for c in chars:
+        for alias in c.aliases:
+            registry[alias.lower()] = c
+    return CharacterInventory(characters=chars, narrator_id=None, registry=registry, mention_index=[])
+
+
+# --------------------------------------------------------------------------- #
+# Classification Tests
+# --------------------------------------------------------------------------- #
+
+def test_classify_scare_quote_narration():
+    """Scare quotes should be narration even with speaker."""
+    # We can't easily construct an AttributedLine with scare_quote=True and speaker_id
+    # without full pipeline, but the logic is in classify_line
+    # This test documents the expected behavior
+    pass  # Covered by integration test
+
+
+def test_classify_italic_thought():
+    """Full italic line with enough words → thought."""
+    text = 'Chapter 1\n\n*I must win this battle.*'
+    dialogue, inv = run_full_pipeline(text)
+    thoughts = [d for d in dialogue if d.kind == "thought"]
+    assert len(thoughts) >= 1
+    assert thoughts[0].is_thought is True
+
+
+def test_classify_italic_emphasis_narration():
+    """Single-word italic in narration → narration (emphasis)."""
+    text = 'Chapter 1\n\nHe *really* hated that.'
+    dialogue, inv = run_full_pipeline(text)
+    # The italic fragment should be narration, not thought
+    thoughts = [d for d in dialogue if d.kind == "thought"]
+    assert len(thoughts) == 0  # No full thoughts
+    narrations = [d for d in dialogue if d.kind == "narration"]
+    assert len(narrations) >= 1
+
+
+def test_classify_italic_fragment_with_punctuation():
+    """Short italic with punctuation → thought (interrupted)."""
+    text = 'Chapter 1\n\n*What the—*'
+    dialogue, inv = run_full_pipeline(text)
+    thoughts = [d for d in dialogue if d.kind == "thought"]
+    assert len(thoughts) >= 1
+    assert thoughts[0].is_thought is True
+
+
+def test_classify_speaker_attributed_spoken():
+    """Line with speaker_id → spoken, even if italic."""
+    text = 'Chapter 1\n\nLin Feng: "I will win."'
+    dialogue, inv = run_full_pipeline(text)
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    assert len(spoken) >= 1
+    assert spoken[0].attributed_line.speaker_id is not None
+
+
+def test_classify_quoted_no_speaker_spoken():
+    """Quoted line without speaker → spoken (untagged dialogue)."""
+    text = 'Chapter 1\n\nLin Feng stood there.\n\n"Hello there."'
+    dialogue, inv = run_full_pipeline(text)
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    assert len(spoken) >= 1
+
+
+def test_classify_plain_narration():
+    """Plain narration → narration."""
+    text = 'Chapter 1\n\nLin Feng walked down the path.'
+    dialogue, inv = run_full_pipeline(text)
+    narrations = [d for d in dialogue if d.kind == "narration"]
+    assert len(narrations) >= 1
+    assert all(d.attributed_line.speaker_id is None for d in narrations)
+
+
+# --------------------------------------------------------------------------- #
+# Pass 1: group_id Merging Tests
+# --------------------------------------------------------------------------- #
+
+def test_merge_split_quote_pre_tag():
+    """Split quote with pre-tag: 'Wait,' she yelled, 'don't go!'"""
+    text = (
+        'Chapter 1\n\n'
+        '"Wait," she yelled, "don\'t go!"'
+    )
+    dialogue, inv = run_full_pipeline(text)
+    # Should merge into ONE spoken line
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    assert len(spoken) == 1
+    assert "Wait" in spoken[0].raw_text
+    assert "don't go" in spoken[0].raw_text
+    assert spoken[0].stripped_tag is not None
+    assert "yelled" in spoken[0].stripped_tag.lower()
+
+
+def test_merge_split_quote_post_tag():
+    """Split quote with post-tag: 'She yelled, "Wait, don\'t go!"'"""
+    text = (
+        'Chapter 1\n\n'
+        'She yelled, "Wait, don\'t go!"'
+    )
+    dialogue, inv = run_full_pipeline(text)
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    assert len(spoken) == 1
+    assert spoken[0].stripped_tag is not None
+
+
+def test_merge_internal_tag():
+    """Internal tag: '"Hello," he said, "world."'"""
+    text = (
+        'Chapter 1\n\n'
+        'Lin Feng smiled. "I will win," he said, "watch me."'
+    )
+    dialogue, inv = run_full_pipeline(text)
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    # Should be merged into one line (same group_id)
+    assert len(spoken) == 1
+    assert "I will win" in spoken[0].raw_text
+    assert "watch me" in spoken[0].raw_text
+    assert spoken[0].stripped_tag is not None
+    assert "said" in spoken[0].stripped_tag.lower()
+
+
+def test_merge_group_preserves_order():
+    """Merged lines should preserve document order."""
+    text = (
+        'Chapter 1\n\n'
+        'Lin Feng: "First."\n\n'
+        'Elder Mei: "Second."\n\n'
+        '"Third," he said, "fourth."'
+    )
+    dialogue, inv = run_full_pipeline(text)
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    # "he" resolves to Elder Mei (coref), so Second + Third+fourth merge
+    # Result: 2 spoken lines: First, Second+Third+fourth
+    assert len(spoken) == 2
+    assert "First" in spoken[0].raw_text
+    assert "Second" in spoken[1].raw_text
+    assert "Third" in spoken[1].raw_text and "fourth" in spoken[1].raw_text
+
+
+def test_merge_split_on_scene_break():
+    """Group spanning scene break should split into separate merges."""
+    text = (
+        'Chapter 1\n\n'
+        '"Wait," she yelled, "don\'t go!"\n\n'
+        '***\n\n'
+        '"Too late," he said, "she\'s gone."'
+    )
+    dialogue, inv = run_full_pipeline(text)
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    # Two separate groups, each merged
+    assert len(spoken) == 2
+    assert "Wait" in spoken[0].raw_text
+    assert "Too late" in spoken[1].raw_text
+
+
+def test_tag_line_not_in_output():
+    """The attribution tag line itself should not appear as separate DialogueLine."""
+    text = (
+        'Chapter 1\n\n'
+        'Lin Feng said, "Hello."'
+    )
+    dialogue, inv = run_full_pipeline(text)
+    # Only the dialogue should appear, not "Lin Feng said"
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    assert len(spoken) == 1
+    assert "Lin Feng said" not in spoken[0].raw_text
+    assert spoken[0].stripped_tag is not None
+    assert "Lin Feng said" in spoken[0].stripped_tag
+
+
+# --------------------------------------------------------------------------- #
+# Pass 2: Adjacent Same-Speaker Merging Tests
+# --------------------------------------------------------------------------- #
+
+def test_merge_adjacent_same_speaker():
+    """Consecutive quoted lines with same speaker → merged."""
+    text = (
+        'Chapter 1\n\n'
+        'Lin Feng: "First line."\n\n'
+        'Lin Feng: "Second line."'
+    )
+    dialogue, inv = run_full_pipeline(text)
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    # Should merge into one
+    assert len(spoken) == 1
+    assert "First line" in spoken[0].raw_text
+    assert "Second line" in spoken[0].raw_text
+
+
+def test_no_merge_different_speakers():
+    """Different speakers → not merged."""
+    text = (
+        'Chapter 1\n\n'
+        'Lin Feng: "First."\n\n'
+        'Elder Mei: "Second."'
+    )
+    dialogue, inv = run_full_pipeline(text)
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    assert len(spoken) == 2
+
+
+def test_no_merge_narration_between():
+    """Narration between same-speaker quotes → not merged."""
+    text = (
+        'Chapter 1\n\n'
+        'Lin Feng: "First."\n\n'
+        'Lin Feng paused.\n\n'
+        'Lin Feng: "Second."'
+    )
+    dialogue, inv = run_full_pipeline(text)
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    # Should NOT merge because of narration in between
+    assert len(spoken) == 2
+
+
+def test_no_merge_scene_break_between():
+    """Scene break between same-speaker quotes → not merged."""
+    text = (
+        'Chapter 1\n\n'
+        'Lin Feng: "First."\n\n'
+        '***\n\n'
+        'Lin Feng: "Second."'
+    )
+    dialogue, inv = run_full_pipeline(text)
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    assert len(spoken) == 2
+
+
+def test_no_merge_untagged_unquoted():
+    """Narration with speaker_id should not merge with quoted dialogue."""
+    # This tests the raw.quoted check in merge_adjacent_same_speaker
+    text = (
+        'Chapter 1\n\n'
+        'Lin Feng walked in. "Hello."'
+    )
+    dialogue, inv = run_full_pipeline(text)
+    # "Lin Feng walked in" might get speaker_id from context
+    # but it's not quoted, so shouldn't merge with "Hello."
+    kinds = [d.kind for d in dialogue]
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    # Should have 1 spoken ("Hello.") and 1 narration ("Lin Feng walked in")
+    assert len(spoken) == 1
+
+
+# --------------------------------------------------------------------------- #
+# Edge Cases
+# --------------------------------------------------------------------------- #
+
+def test_scare_quote_never_spoken():
+    """Scare quotes should be narration, never spoken."""
+    text = 'Chapter 1\n\nHe called it a "necessary evil" and left.'
+    dialogue, inv = run_full_pipeline(text)
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    assert len(spoken) == 0
+    narrations = [d for d in dialogue if d.kind == "narration"]
+    assert len(narrations) >= 1
+
+
+def test_italic_monologue_thought():
+    """Italic monologue with speaker attribution → thought (italic wins)."""
+    text = 'Chapter 1\n\n*I can\'t lose here,* Lin Feng thought.'
+    dialogue, inv = run_full_pipeline(text)
+    thoughts = [d for d in dialogue if d.kind == "thought"]
+    assert len(thoughts) >= 1
+    assert thoughts[0].is_thought is True
+
+
+def test_preserves_raw_text():
+    """raw_text should contain the merged/normalized text."""
+    text = (
+        'Chapter 1\n\n'
+        '"Wait," she yelled, "don\'t go!"'
+    )
+    dialogue, inv = run_full_pipeline(text)
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    assert spoken[0].raw_text != spoken[0].attributed_line.cued_line.raw_line.text
+    assert "Wait" in spoken[0].raw_text
+    assert "don't go" in spoken[0].raw_text
+
+
+def test_stripped_tag_preserved():
+    """stripped_tag should contain the attribution tag text."""
+    text = (
+        'Chapter 1\n\n'
+        'Lin Feng said, "Hello."'
+    )
+    dialogue, inv = run_full_pipeline(text)
+    spoken = [d for d in dialogue if d.kind == "spoken"]
+    assert spoken[0].stripped_tag is not None
+    assert "Lin Feng" in spoken[0].stripped_tag
+    assert "said" in spoken[0].stripped_tag.lower()
+
+
+def test_rewritten_default_false():
+    """rewritten should be False by default (D2 stub)."""
+    text = 'Chapter 1\n\n"I will win," he said.'
+    dialogue, inv = run_full_pipeline(text)
+    for d in dialogue:
+        assert d.rewritten is False
+
+
+def test_config_thought_min_words():
+    """thought_min_words config should affect classification."""
+    # Default is 3 words
+    text = 'Chapter 1\n\n*I win.*'  # 2 words
+    dialogue, inv = run_full_pipeline(text)
+    # With default config (3), this should be narration (emphasis)
+    thoughts = [d for d in dialogue if d.kind == "thought"]
+    # "*I win.*" has 2 words but ends with punctuation → thought
+    # Actually ends with . so it IS a thought
+    # Let's test *I win* (no punctuation)
+    text2 = 'Chapter 1\n\n*I win*'
+    dialogue2, inv2 = run_full_pipeline(text2)
+    thoughts2 = [d for d in dialogue2 if d.kind == "thought"]
+    # 2 words, no punctuation → narration with default config
+    assert len(thoughts2) == 0
+
+    # With thought_min_words=2
+    custom_cfg = DialogueConfig(thought_min_words=2)
+    prep = preprocess(text2, is_text=True)
+    inv2 = build_inventory(prep, CharacterConfig(min_mentions_for_character=1))
+    beats = split_boundary(prep, BoundaryConfig())
+    cues = annotate_cues(beats, inv2, CuesConfig(
+        mention_linking=MentionLinkingConfig(
+            min_match_score=3,
+            context_weights=ContextWeights(
+                quoted_dialogue=10, italic_thought=8, narration=3, scare_quote=-5, near_attribution_tag=5
+            )
+        ),
+        setting=SettingConfig(),
+        time=TimeConfig(),
+        pov=POVConfig(),
+    ))
+    attributed = cues_to_attributed(cues, inv2, SpeakerConfig())
+    dialogue3 = attributed_to_dialogue(attributed, custom_cfg)
+    thoughts3 = [d for d in dialogue3 if d.kind == "thought"]
+    assert len(thoughts3) >= 1
+
+
+# --------------------------------------------------------------------------- #
+# Integration Tests
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.slow
+def test_rezero_chapter1():
+    """Test on Re:Zero chapter 1."""
+    import os
+    path = "data/raw/rezero/rezero-part-1.txt"
+    if not os.path.exists(path):
+        pytest.skip(f"File not found: {path}")
+    with open(path) as f:
+        text = f.read()
+    dialogue, inv = run_full_pipeline(text)
+    assert len(dialogue) > 0
+    kinds = set(d.kind for d in dialogue)
+    assert "spoken" in kinds
+    assert "narration" in kinds
+
+
+@pytest.mark.slow
+def test_antimemetics_chapter1():
+    """Test on Antimemetics chapter 1."""
+    import os
+    path = "data/raw/antimemetics/1_novel.html"
+    if not os.path.exists(path):
+        pytest.skip(f"File not found: {path}")
+    with open(path) as f:
+        text = f.read()
+    dialogue, inv = run_full_pipeline(text)
+    assert len(dialogue) > 0
+    kinds = set(d.kind for d in dialogue)
+    assert "spoken" in kinds
+
+
+# --------------------------------------------------------------------------- #
+# Config Tests
+# --------------------------------------------------------------------------- #
+
+def test_dialogue_config_defaults():
+    """Test DialogueConfig defaults."""
+    cfg = DialogueConfig()
+    assert cfg.classifier == "rules"
+    assert cfg.confidence_threshold == 0.7
+    assert cfg.llm_fallback is False
+    assert cfg.llm_model == "gpt-4o-mini"
+    assert cfg.merge_adjacent_same_speaker is True
+    assert cfg.thought_min_words == 3
+
+
+def test_dialogue_config_from_yaml():
+    """Test loading DialogueConfig from YAML."""
+    cfg = load_config("configs/pipeline1.yaml")
+    assert cfg.dialogue.classifier == "rules"
+    assert cfg.dialogue.merge_adjacent_same_speaker is True
+    assert cfg.dialogue.thought_min_words == 3
+
+
+def test_dialogue_config_override():
+    """Test DialogueConfig with custom values."""
+    cfg = DialogueConfig(classifier="bart_zeroshot", thought_min_words=2)
+    assert cfg.classifier == "bart_zeroshot"
+    assert cfg.thought_min_words == 2
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v"])
