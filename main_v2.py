@@ -2,7 +2,7 @@
 """Pipeline 1 v2 (Converter): Web Novel → Structured VN Script.
 
 Validated stages: 0 (preprocessing), 1 (character inventory), 2 (boundary detection),
-3 (cue annotation), 4 (speaker attribution)
+3 (cue annotation), 4 (speaker attribution), 5 (dialogue normalization)
 
 Usage:
     python main_v2.py path/to/novel.txt --stage 0          # Single file
@@ -13,6 +13,7 @@ Usage:
     python main_v2.py path/to/novel.txt --stage 2          # Stage 0 + 1 + 2
     python main_v2.py path/to/novel.txt --stage 3          # Stage 0 + 1 + 2 + 3
     python main_v2.py path/to/novel.txt --stage 4          # Stage 0 + 1 + 2 + 3 + 4
+    python main_v2.py path/to/novel.txt --stage 5          # Stage 0 + 1 + 2 + 3 + 4 + 5
 """
 
 from __future__ import annotations
@@ -29,8 +30,9 @@ from src.converterv2.c1_inventory import build_inventory, CharacterConfig
 from src.converterv2.c2_boundary import split_boundary, BoundaryConfig
 from src.converterv2.c3_cues import annotate_cues, CuesConfig
 from src.converterv2.c4_speakers import assign_speakers, SpeakerConfig
+from src.converterv2.c5_dialogue import attributed_to_dialogue
 from src.converterv2.config import load_config, PipelineConfig
-from src.converterv2.models import AttributedLine
+from src.converterv2.models import AttributedLine, DialogueLine
 
 
 def run_stage0(config: PipelineConfig, source: str, is_text: bool = False) -> dict:
@@ -718,13 +720,242 @@ def run_stage4(config: PipelineConfig, source: str, is_text: bool = False) -> di
     return output
 
 
+def run_stage5(config: PipelineConfig, source: str, is_text: bool = False) -> dict:
+    """Run Stage 0 + 1 + 2 + 3 + 4 + 5: Full pipeline up to Dialogue Normalization."""
+    print(f"Loading: {source}")
+    prep_result = preprocess(source, config.preprocess, is_text=is_text)
+
+    print(f"Chapters: {len(prep_result.chapters)}")
+    total_paras = sum(len(c.paragraphs) for c in prep_result.chapters)
+    print(f"Paragraphs: {total_paras}")
+    print(f"Drop log entries: {len(prep_result.drop_log)}")
+
+    for c in prep_result.chapters:
+        print(f"  Ch{c.index}: {c.title or '(untitled)'} — {len(c.paragraphs)} paras")
+
+    # Stage 1: Character Inventory
+    char_config = CharacterConfig(
+        ner_model=config.characters.ner_model,
+        coref_model=config.characters.coref_model,
+        fuzzy_threshold=config.characters.fuzzy_threshold,
+        title_prefixes=config.characters.title_prefixes,
+        min_mentions_for_character=config.characters.min_mentions_for_character,
+        role_patterns=config.characters.role_patterns,
+        narrator_detection=config.characters.narrator_detection,
+        narrator_min_consistency=config.characters.narrator_min_consistency,
+    )
+    inventory = build_inventory(prep_result, char_config)
+
+    print(f"\nCharacters found: {len(inventory.characters)}")
+    for c in inventory.characters:
+        print(f"  {c.canonical_name} ({c.kind}): {c.mention_count()} mentions, aliases={c.aliases[:5]}")
+
+    if inventory.narrator_id:
+        narrator = next((c for c in inventory.characters if c.id == inventory.narrator_id), None)
+        if narrator:
+            print(f"Narrator: {narrator.canonical_name}")
+    else:
+        print("Narrator: None")
+
+    print(f"Registry entries: {len(inventory.registry)}")
+    print(f"Mention index entries: {len(inventory.mention_index)}")
+
+    # Stage 2: Boundary Detection
+    boundary_config = BoundaryConfig(
+        sentence_splitter=config.boundary.sentence_splitter,
+        quote_pairs=config.boundary.quote_pairs,
+        custom_attribution_verbs=config.boundary.custom_attribution_verbs,
+        max_attribution_distance=config.boundary.max_attribution_distance,
+        scare_quote_threshold=config.boundary.scare_quote_threshold,
+        scare_quote_max_tag_distance=config.boundary.scare_quote_max_tag_distance,
+    )
+    beats = split_boundary(prep_result, boundary_config)
+
+    # Stats
+    quoted = [b for b in beats if b.quoted and not b.scare_quote]
+    scare = [b for b in beats if b.scare_quote]
+    italic = [b for b in beats if b.italic]
+    narration = [b for b in beats if not b.quoted and not b.scare_quote and not b.italic]
+    grouped = [b for b in beats if b.group_id is not None]
+    scene_breaks = [b for b in beats if b.scene_break_before]
+
+    print(f"\nLines (Corpus B): {len(beats)}")
+    print(f"  Dialogue: {len(quoted)}")
+    print(f"  Scare quotes: {len(scare)}")
+    print(f"  Thoughts (italic): {len(italic)}")
+    print(f"  Narration: {len(narration)}")
+    print(f"  Grouped (quote+attr): {len(grouped)}")
+    print(f"  Scene breaks: {len(scene_breaks)}")
+
+    # Stage 3: Cue Annotation
+    cues_config = CuesConfig(
+        mention_linking=config.cues.mention_linking,
+        setting=config.cues.setting,
+        time=config.cues.time,
+        pov=config.cues.pov,
+    )
+    cues = annotate_cues(beats, inventory, cues_config)
+
+    # Stats for cues
+    mention_lines = [c for c in cues if c.mentions]
+    loc_lines = [c for c in cues if c.loc_cue]
+    time_lines = [c for c in cues if c.time_cue]
+    pov_lines = [c for c in cues if c.pov_character]
+
+    print(f"\nCued Lines (Corpus C): {len(cues)}")
+    print(f"  Lines with mentions: {len(mention_lines)}")
+    print(f"  Lines with location cue: {len(loc_lines)}")
+    print(f"  Lines with time cue: {len(time_lines)}")
+    print(f"  Lines with POV: {len(pov_lines)}")
+
+    # Stage 4: Speaker Attribution
+    speaker_config = SpeakerConfig(
+        attribution_window=config.speaker.attribution_window,
+        use_alternation=config.speaker.use_alternation,
+        min_confidence=config.speaker.min_confidence,
+        llm_fallback=config.speaker.llm_fallback,
+        llm_model=config.speaker.llm_model,
+        llm_confidence_threshold=config.speaker.llm_confidence_threshold,
+    )
+    attributed = assign_speakers(cues, inventory.characters, inventory, speaker_config)
+
+    # Stats for attribution
+    dialogue_lines = [a for a in attributed if a.speaker_id]
+    methods = {}
+    for a in attributed:
+        if a.speaker_method:
+            methods[a.speaker_method] = methods.get(a.speaker_method, 0) + 1
+
+    print(f"\nAttributed Lines (Corpus D): {len(attributed)}")
+    print(f"  Dialogue lines with speaker: {len(dialogue_lines)}")
+    print(f"  Attribution methods: {methods}")
+
+    # Stage 5: Dialogue Normalization
+    dialogue = attributed_to_dialogue(attributed, config.dialogue)
+
+    # Stats for dialogue
+    kind_counts = {}
+    for dl in dialogue:
+        kind_counts[dl.kind] = kind_counts.get(dl.kind, 0) + 1
+    rewritten_count = sum(1 for dl in dialogue if dl.rewritten)
+    merged_count = sum(1 for dl in dialogue if dl.stripped_tag)
+
+    print(f"\nDialogue Lines (Corpus E): {len(dialogue)}")
+    print(f"  Kind distribution: {kind_counts}")
+    print(f"  Lines with stripped tags: {merged_count}")
+    print(f"  Rewritten lines (D2): {rewritten_count}")
+
+    # Build output
+    output = {
+        "stage": 5,
+        "chapters": [
+            {
+                "index": c.index,
+                "title": c.title,
+                "paragraphs": [
+                    {
+                        "index": p.index,
+                        "text": p.text,
+                        "scene_break_before": p.scene_break_before,
+                    }
+                    for p in c.paragraphs
+                ],
+            }
+            for c in prep_result.chapters
+        ],
+        "drop_log": [
+            {
+                "chapter": d.chapter,
+                "paragraph": d.paragraph,
+                "reason": d.reason,
+                "text_preview": d.text_preview,
+                "pattern_matched": d.pattern_matched,
+            }
+            for d in prep_result.drop_log
+        ],
+        "characters": [
+            {
+                "id": c.id,
+                "canonical_name": c.canonical_name,
+                "display_name": c.display_name,
+                "speaker_label": c.speaker_label,
+                "kind": c.kind,
+                "aliases": c.aliases,
+                "mentions": c.mention_count(),
+                "first_person": c.first_person,
+            }
+            for c in inventory.characters
+        ],
+        "narrator_id": inventory.narrator_id,
+        "registry": {k: v.id for k, v in inventory.registry.items()},
+        "mention_index": [
+            {
+                "text": m.text,
+                "chapter": m.chapter,
+                "paragraph": m.paragraph,
+                "line_idx": m.line_idx,
+                "char_start": m.char_start,
+                "char_end": m.char_end,
+                "is_pronoun": m.is_pronoun,
+                "resolved_to": m.resolved_to,
+            }
+            for m in inventory.mention_index
+        ],
+        "lines": [
+            {
+                "index": i,
+                "chapter": dl.attributed_line.cued_line.raw_line.chapter,
+                "paragraph": dl.attributed_line.cued_line.raw_line.paragraph,
+                "text": dl.attributed_line.cued_line.raw_line.text,
+                "quoted": dl.attributed_line.cued_line.raw_line.quoted,
+                "italic": dl.attributed_line.cued_line.raw_line.italic,
+                "char_start": dl.attributed_line.cued_line.raw_line.char_start,
+                "char_end": dl.attributed_line.cued_line.raw_line.char_end,
+                "scare_quote": dl.attributed_line.cued_line.raw_line.scare_quote,
+                "scene_break_before": dl.attributed_line.cued_line.raw_line.scene_break_before,
+                "group_id": dl.attributed_line.cued_line.raw_line.group_id,
+                "tag_of": dl.attributed_line.cued_line.raw_line.tag_of,
+                "mentions": [
+                    {
+                        "text": m.text,
+                        "chapter": m.chapter,
+                        "paragraph": m.paragraph,
+                        "line_idx": m.line_idx,
+                        "char_start": m.char_start,
+                        "char_end": m.char_end,
+                        "is_pronoun": m.is_pronoun,
+                        "resolved_to": m.resolved_to,
+                    }
+                    for m in dl.attributed_line.cued_line.mentions
+                ],
+                "loc_cue": dl.attributed_line.cued_line.loc_cue,
+                "loc_inherited": dl.attributed_line.cued_line.loc_inherited,
+                "time_cue": dl.attributed_line.cued_line.time_cue.value if dl.attributed_line.cued_line.time_cue else None,
+                "time_inherited": dl.attributed_line.cued_line.time_inherited,
+                "pov_character": dl.attributed_line.cued_line.pov_character,
+                "speaker_id": dl.attributed_line.speaker_id,
+                "speaker_conf": dl.attributed_line.speaker_conf,
+                "speaker_method": dl.attributed_line.speaker_method,
+                "kind": dl.kind,
+                "is_thought": dl.is_thought,
+                "raw_text": dl.raw_text,
+                "stripped_tag": dl.stripped_tag,
+                "rewritten": dl.rewritten,
+            }
+            for i, dl in enumerate(dialogue)
+        ],
+    }
+
+    return output
+
+
 def main():
     parser = argparse.ArgumentParser(description="Pipeline 1 v2: Web Novel → VN Script")
     parser.add_argument("source", help="Path to novel file, folder of chapters, or raw text (with --is-text)")
     parser.add_argument("-o", "--output", help="Output JSON path")
     parser.add_argument("--config", default="configs/pipeline1.yaml", help="Config YAML path")
     parser.add_argument("--is-text", action="store_true", help="Treat source as raw text, not file path")
-    parser.add_argument("--stage", type=int, default=0, choices=[0, 1, 2, 3, 4], help="Pipeline stage to run (0, 1, 2, 3, or 4 validated)")
+    parser.add_argument("--stage", type=int, default=0, choices=[0, 1, 2, 3, 4, 5], help="Pipeline stage to run (0-5)")
     args = parser.parse_args()
 
     # Load config
@@ -740,6 +971,8 @@ def main():
         output = run_stage3(config, args.source, is_text=args.is_text)
     elif args.stage == 4:
         output = run_stage4(config, args.source, is_text=args.is_text)
+    elif args.stage == 5:
+        output = run_stage5(config, args.source, is_text=args.is_text)
     else:
         print(f"Stage {args.stage} not yet implemented")
         sys.exit(1)

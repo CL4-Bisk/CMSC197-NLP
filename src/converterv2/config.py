@@ -77,6 +77,22 @@ class SpeakerConfig:
 
 
 @dataclass(frozen=True)
+class DialogueConfig:
+    """Stage 5: Dialogue normalization configuration."""
+    # D1: Classification method
+    classifier: Literal["rules", "bart_zeroshot"] = "rules"
+    confidence_threshold: float = 0.7
+    # D2: LLM rewriting (stubbed)
+    llm_fallback: bool = False
+    llm_model: str = "gpt-4o-mini"
+    llm_confidence_threshold: float = 0.7
+    # Quote merging
+    merge_adjacent_same_speaker: bool = True
+    # Thought classification
+    thought_min_words: int = 3
+
+
+@dataclass(frozen=True)
 class MentionLinkingConfig:
     min_match_score: int = 8
     context_weights: "ContextWeights" = field(default_factory=lambda: ContextWeights())
@@ -166,6 +182,7 @@ class PipelineConfig:
     characters: CharacterConfig = field(default_factory=CharacterConfig)
     boundary: BoundaryConfig = field(default_factory=BoundaryConfig)
     speaker: SpeakerConfig = field(default_factory=SpeakerConfig)
+    dialogue: DialogueConfig = field(default_factory=DialogueConfig)
     cues: CuesConfig = field(default_factory=CuesConfig)
     emotions: EmotionConfig = field(default_factory=EmotionConfig)
     segmenter: SegmenterConfig = field(default_factory=SegmenterConfig)
@@ -192,6 +209,7 @@ def load_config(path: str | Path) -> PipelineConfig:
         characters=_build_character_config(raw.get("characters", {})),
         boundary=_build_boundary_config(raw.get("boundary", {})),
         speaker=_build_speaker_config(raw.get("speaker", {})),
+        dialogue=_build_dialogue_config(raw.get("dialogue", {})),
         cues=_build_cues_config(raw.get("cues", {})),
         emotions=_build_emotion_config(raw.get("emotions", {})),
         segmenter=_build_segmenter_config(raw.get("segmenter", {})),
@@ -255,6 +273,18 @@ def _build_speaker_config(cfg: dict) -> SpeakerConfig:
         llm_fallback=cfg.get("llm_fallback", False),
         llm_model=cfg.get("llm_model", "gpt-4o-mini"),
         llm_confidence_threshold=cfg.get("llm_confidence_threshold", 0.7),
+    )
+
+
+def _build_dialogue_config(cfg: dict) -> DialogueConfig:
+    return DialogueConfig(
+        classifier=cfg.get("classifier", "rules"),
+        confidence_threshold=cfg.get("confidence_threshold", 0.7),
+        llm_fallback=cfg.get("llm_fallback", False),
+        llm_model=cfg.get("llm_model", "gpt-4o-mini"),
+        llm_confidence_threshold=cfg.get("llm_confidence_threshold", 0.7),
+        merge_adjacent_same_speaker=cfg.get("merge_adjacent_same_speaker", True),
+        thought_min_words=cfg.get("thought_min_words", 3),
     )
 
 
@@ -356,6 +386,7 @@ def merge_config(base: PipelineConfig, overrides: dict) -> PipelineConfig:
         characters=_merge_dataclass(base.characters, overrides.get("characters", {})),
         boundary=_merge_dataclass(base.boundary, overrides.get("boundary", {})),
         speaker=_merge_dataclass(base.speaker, overrides.get("speaker", {})),
+        dialogue=_merge_dataclass(base.dialogue, overrides.get("dialogue", {})),
         cues=_merge_dataclass(base.cues, overrides.get("cues", {})),
         emotions=_merge_dataclass(base.emotions, overrides.get("emotions", {})),
         segmenter=_merge_dataclass(base.segmenter, overrides.get("segmenter", {})),
