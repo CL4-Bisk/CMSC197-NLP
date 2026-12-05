@@ -116,14 +116,14 @@ Raw Input (txt/html/epub/folder)
 
 | Stage | Module | Tests | Status |
 |-------|--------|-------|--------|
-| **c0_preprocess** | `src/converterv2/c0_preprocess.py` | 67 | ✅ |
-| **c1_inventory** | `src/converterv2/c1_inventory.py` | 15 integration | ✅ |
-| **c2_boundary** | `src/converterv2/c2_boundary.py` | 32 | ✅ |
-| **c3_cues** | `src/converterv2/c3_cues.py` | 25 | ✅ |
-| **c4_speakers** | `src/converterv2/c4_speakers.py` | 40+ | ✅ |
-| **c5_dialogue** | `src/converterv2/c5_dialogue.py` | 27 | ✅ |
+| **c0_preprocess** | `src/converter/c0_preprocess.py` | 67 | ✅ |
+| **c1_inventory** | `src/converter/c1_inventory.py` | 15 integration | ✅ |
+| **c2_boundary** | `src/converter/c2_boundary.py` | 32 | ✅ |
+| **c3_cues** | `src/converter/c3_cues.py` | 25 | ✅ |
+| **c4_speakers** | `src/converter/c4_speakers.py` | 40+ | ✅ |
+| **c5_dialogue** | `src/converter/c5_dialogue.py` | 27 | ✅ |
 
-> **Note:** `c0b_clean_names` module exists (`src/converterv2/c0b_clean_names.py`) but is **not used in the pipeline**. NER runs on original text for accuracy; cleaning logic is applied internally during alias normalization only.
+> **Note:** `c0b_clean_names` module exists (`src/converter/c0b_clean_names.py`) but is **not used in the pipeline**. NER runs on original text for accuracy; cleaning logic is applied internally during alias normalization only.
 
 ---
 
@@ -138,10 +138,10 @@ preprocess:
   extra_noise_patterns: []
 
 characters:
-  ner_model: "spacy_sm"           # spacy_sm | spacy_trf | flair
-  coref_model: "fastcoref"        # fastcoref | lingmess | none
+  ner_model: "spacy_trf"           # spacy_trf | spacy_sm | flair
+  coref_model: "fastcoref"         # fastcoref | lingmess | none
   fuzzy_threshold: 85
-  title_prefixes: [...]           # auto-loaded with JP/KR honorifics
+  title_prefixes: [...]            # auto-loaded with JP/KR honorifics
   min_mentions_for_character: 2
   role_patterns: [...]
   narrator_detection: true
@@ -149,19 +149,20 @@ characters:
 
 boundary:
   sentence_splitter: "spacy"        # "spacy" | "pysbd"
-  quote_pairs:                      # Quote styles to detect
-    "“": "”"
-    '"': '"'
-    "«": "»"
-    "「": "」"
-    "『": "』"
-    "[": "]"
-    "‹": "›"
-    "»": "«"
-    "(": ")"
-    "{": "}"
-    "《": "》"
-    "〈": "〉"
+  quote_pairs:                      # Quote styles to detect (safe defaults only)
+    "“": "”"       # “ ” - curly double quotes
+    '"': '"'       # " " - straight double quotes
+    "«": "»"       # « » - guillemets
+    "「": "」"      # 「 」 - Japanese corner brackets
+    "『": "』"      # 『 』 - Japanese double corner brackets
+    "‹": "›"       # ‹ › - single guillemets
+    # REMOVED (cause false positives):
+    # "[": "]"       # [ ] - captures [System], [Quest], hashtags
+    # "»": "«"       # » « - reverse guillemets, rarely used
+    # "(": ")"       # ( ) - captures parentheticals like (quietly)
+    # "{": "}"       # { } - braces
+    # "《": "》"      # 《 》 - Chinese book title marks, not dialogue
+    # "〈": "〉"      # 〈 〉 - Chinese angle brackets, not dialogue
   custom_attribution_verbs: []      # Additional verbs beyond defaults
   max_attribution_distance: 200     # Max chars from quote to tag
   scare_quote_threshold: 4          # Score threshold for scare quotes
@@ -170,6 +171,7 @@ boundary:
 speaker:
   attribution_window: 3
   use_alternation: true
+  min_confidence: 0.7               # Minimum confidence to assign speaker
   llm_fallback: false
   llm_model: "gpt-4o-mini"
   llm_confidence_threshold: 0.7
@@ -199,6 +201,45 @@ cues:
   pov:
     track_explicit: true
     track_dialogue_speaker: true
+
+dialogue:
+  classifier: "rules"               # "rules" | "bart_zeroshot"
+  confidence_threshold: 0.7
+  llm_fallback: false               # D2: LLM rewriting (stubbed)
+  llm_model: "gpt-4o-mini"
+  llm_confidence_threshold: 0.7
+  merge_adjacent_same_speaker: true # Merge consecutive same-speaker quoted lines
+  thought_min_words: 3              # Minimum words to classify italic as thought
+
+emotions:
+  model: "nrc"                      # "nrc" | "distilroberta" | "go_emotions"
+  return_spans: true
+  min_words_for_emotion: 1
+  dominant_top_k: 1
+  device: "auto"
+  batch_size: 16
+
+segmenter:
+  method: "embedding"               # "texttiling" | "embedding" | "hybrid"
+  window_size: 10
+  threshold: 0.5
+  use_weak_labels: true             # Use *** breaks from preprocess as weak supervision
+  min_segment_length: 3
+  time_detection: "rules"
+  setting_prototypes: "auto"
+  pov_tracking: true
+  min_pov_run_lines: 5
+  min_pov_run_ratio: 0.2
+  pov_persistence_window: 5
+
+exporter:
+  format: "json"                    # "json" | "renpy" | "both"
+  output_dir: "data/output"
+  dialogue_box_limit: 280
+  auto_split_long_lines: false
+  include_source_refs: true
+  include_emotions: true
+  include_stats: true
 ```
 
 ---
@@ -231,6 +272,14 @@ Corpus C (CuedLine list from c3_cues)
 Corpus D (AttributedLine list from c4_speakers)
   ├── speaker_id + confidence + method
   └── preserves full CuedLine chain
+       │
+       ▼
+Corpus E (DialogueLine list from c5_dialogue)
+  ├── kind: "narration" | "spoken" | "thought"
+  ├── is_thought: bool
+  ├── raw_text: normalized (merged quotes, stripped tags)
+  ├── stripped_tag: attribution text removed
+  └── rewritten: bool (D2 LLM rewrite applied)
 ```
 
 ---
@@ -254,7 +303,8 @@ Corpus D (AttributedLine list from c4_speakers)
 | c2_boundary | `spacy` (sentencizer) / `pysbd` (optional), `rapidfuzz` |
 | c3_cues | `sentence-transformers` (embedding fallback), `numpy` |
 | c4_speakers | `rapidfuzz` |
-| c5+ (planned) | `transformers` (emotions) |
+| c5_dialogue | — (pure Python, uses dataclasses) |
+| c6+ (planned) | `transformers` (emotions) |
 
 ---
 
@@ -262,14 +312,15 @@ Corpus D (AttributedLine list from c4_speakers)
 
 ```bash
 # Unit tests (fast)
-PYTHONPATH=. pytest tests/convert_v2/test_0_preprocess.py -v
-PYTHONPATH=. pytest tests/convert_v2/test_1_inventory.py -v
-PYTHONPATH=. pytest tests/convert_v2/test_2_boundary.py -v
-PYTHONPATH=. pytest tests/convert_v2/test_3_cues.py -v
-PYTHONPATH=. pytest tests/convert_v2/test_4_speakers.py -v
+PYTHONPATH=. pytest tests/convert/test_0_preprocess.py -v
+PYTHONPATH=. pytest tests/convert/test_1_inventory.py -v
+PYTHONPATH=. pytest tests/convert/test_2_boundary.py -v
+PYTHONPATH=. pytest tests/convert/test_3_cues.py -v
+PYTHONPATH=. pytest tests/convert/test_4_speakers.py -v
+PYTHONPATH=. pytest tests/convert/test_5_dialogue.py -v
 
-# Integration tests (require spaCy models)
-PYTHONPATH=. pytest tests/convert_v2/ -v -m slow
+# All tests
+PYTHONPATH=. pytest tests/convert/ -v
 ```
 
 ---
@@ -284,4 +335,4 @@ PYTHONPATH=. pytest tests/convert_v2/ -v -m slow
 - `attributed_line.speaker_id` → character-specific emotion profiles
 - `attributed_line.cued_line.loc_cue` / `time_cue` → situational context
 
-*See `docs_v2/STAGE_0_PREPROCESS.md`, `docs_v2/STAGE_1_INVENTORY.md`, `docs_v2/STAGE_2_BOUNDARY.md`, `docs_v2/STAGE_3_CUES.md`, `docs_v2/STAGE_4_SPEAKERS.md`, and `docs_v2/STAGE_5_DIALOGUE.md` for detailed per-stage documentation.*
+*See `docs/STAGE_0_PREPROCESS.md`, `docs/STAGE_1_INVENTORY.md`, `docs/STAGE_2_BOUNDARY.md`, `docs/STAGE_3_CUES.md`, `docs/STAGE_4_SPEAKERS.md`, and `docs/STAGE_5_DIALOGUE.md` for detailed per-stage documentation.*

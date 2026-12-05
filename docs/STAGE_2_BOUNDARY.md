@@ -1,6 +1,6 @@
 # Stage 2: Line Splitting / Boundary Detection / Corpus B (c2_boundary)
 
-**Module:** `src/converterv2/c2_boundary.py`  
+**Module:** `src/converter/c2_boundary.py`  
 **Config:** `BoundaryConfig`  
 **Input:** `PreprocessResult` (chapters with paragraphs)  
 **Output:** `list[RawLine]` (Corpus B)
@@ -82,7 +82,7 @@ DEFAULT_QUOTE_PAIRS = {
 | Colon | `Lin Feng: "Hello"` | `is_pre=True`, verb="colon" |
 
 **Verb Matching:**
-- Default verbs from `src/converterv2/constants.py`: `said`, `asked`, `replied`, `whispered`, `shouted`, `continued`, `added`, `thought`, `murmured`, `exclaimed`, etc. (30+ verbs)
+- Default verbs from `src/converter/constants.py`: `said`, `asked`, `replied`, `whispered`, `shouted`, `continued`, `added`, `thought`, `murmured`, `exclaimed`, etc. (30+ verbs)
 - Custom verbs from `config.custom_attribution_verbs`
 - **False positive filters:** `"said that..."`, `"told me..."`, `"called it a..."`, `"known as..."` (via `is_attribution_context`)
 
@@ -297,8 +297,8 @@ class RawLine:
 ## API
 
 ```python
-from src.converterv2.c0_preprocess import preprocess
-from src.converterv2.c2_boundary import split_boundary, BoundaryConfig
+from src.converter.c0_preprocess import preprocess
+from src.converter.c2_boundary import split_boundary, BoundaryConfig
 
 # Stage 0 → Stage 2
 result = preprocess("novel.txt")
@@ -313,7 +313,7 @@ cfg = BoundaryConfig(
 beats = split_boundary(result, cfg)
 
 # Convenience: run Stage 0 + 1 + 2 in one call
-from src.converterv2.c2_boundary import preprocess_to_boundary
+from src.converter.c2_boundary import preprocess_to_boundary
 prep_result, beats = preprocess_to_boundary("novel.txt", config)
 
 # Access
@@ -342,7 +342,7 @@ for line in beats:
 
 ```bash
 # Unit tests
-PYTHONPATH=. pytest tests/convert_v2/test_2_boundary.py -v
+PYTHONPATH=. pytest tests/convert/test_2_boundary.py -v
 
 # Key test categories:
 # - Quote detection: simple, nested, unclosed, Chinese, same-character continuation

@@ -1,15 +1,15 @@
 """Tests for Pipeline 1 v2, Stage 5: Dialogue Normalization (Corpus E)."""
 import pytest
 
-from src.converterv2.c0_preprocess import preprocess
-from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-from src.converterv2.c2_boundary import split_boundary, BoundaryConfig
-from src.converterv2.c3_cues import annotate_cues, CuesConfig
-from src.converterv2.c4_speakers import cues_to_attributed, SpeakerConfig
-from src.converterv2.config import (
+from src.converter.c0_preprocess import preprocess
+from src.converter.c1_inventory import build_inventory, CharacterConfig
+from src.converter.c2_boundary import split_boundary, BoundaryConfig
+from src.converter.c3_cues import annotate_cues, CuesConfig
+from src.converter.c4_speakers import cues_to_attributed, SpeakerConfig
+from src.converter.config import (
     CuesConfig, MentionLinkingConfig, ContextWeights, SettingConfig, TimeConfig, POVConfig
 )
-from src.converterv2.c5_dialogue import (
+from src.converter.c5_dialogue import (
     normalize_dialogue,
     attributed_to_dialogue,
     classify_line,
@@ -18,8 +18,8 @@ from src.converterv2.c5_dialogue import (
     _is_thought_line,
     DialogueConfig,
 )
-from src.converterv2.models import AttributedLine, DialogueLine, Character, CharacterInventory
-from src.converterv2.config import load_config
+from src.converter.models import AttributedLine, DialogueLine, Character, CharacterInventory
+from src.converter.config import load_config
 
 
 # --------------------------------------------------------------------------- #

@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass
 from typing import Iterable
 
-from src.converterv2.models import TimeOfDay
+from src.converter.models import TimeOfDay
 
 
 # --------------------------------------------------------------------------- #

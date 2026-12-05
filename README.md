@@ -1,30 +1,15 @@
-# Web Novel to Visual Novel Script (wn2vn)
+# Pipeline 1 v2: Web Novel → Structured VN Script
 
-A configurable NLP pipeline that converts web novels into structured visual novel scripts (VNScript JSON), with a second pipeline for extracting ground-truth scripts from Ren'Py (.rpy) files, and an evaluation framework for comparing them.
+**Version 2** of the converter pipeline with improved modularity, debuggability, and accuracy.
 
-## Pipeline Overview
+> **Note:** This README documents only validated stages. Stages are added incrementally as they are tested.
 
-```
-Pipeline 1 (Converter): Web Novel → VNScript JSON
-├── Step 1: Load raw text (.txt, .html, .epub, or folder of chapters)
-├── Step 2: Clean noise, detect scene breaks, split into chapters
-├── Step 3: Corpus A line split (paragraph + quote boundaries)
-├── Step 4: Classify lines → narration / dialogue / monologue
-├── Step 5: Extract characters (NER + coref + alias merge + speaker attribution)
-├── Step 6: Tag emotions (NRC lexicon / DistilRoBERTa / GoEmotions)
-├── Step 7: Segment into scenarios (setting/time) + plot events
-└── Step 8: Export to VNScript JSON + optional Ren'Py .rpy
+---
 
-Pipeline 2 (Extractor): Ren'Py .rpy → VNScript JSON
-└── Parse labels, scenes, sprites, expressions, and dialogue lines
-
-Evaluation: Align Pipeline 1 output with Pipeline 2 ground truth
-└── Needleman-Wunsch fuzzy alignment + weighted scoring
-```
 
 ## Quick Start
 
-### 1. Create Virtual Environment
+### 1. Create Virtual Environment (optional)
 
 ```bash
 python3 -m venv .venv
@@ -38,360 +23,618 @@ source .venv/bin/activate  # Linux/macOS
 pip install -r requirements.txt
 ```
 
-### 3. Install spaCy Models
+### 3. Run
 
+#### Pipeline 1
 ```bash
-# Small model (fast, lower NER accuracy) - DEFAULT
-python -m spacy download en_core_web_sm
+# Stage 0 only: Preprocessing
+python main.py path/to/novel.txt --stage 0
 
-# Transformer model (slower, higher NER accuracy) - OPTIONAL
-python -m spacy download en_core_web_trf
+# Stage 0 + 1: Preprocessing + Character Inventory
+python main.py path/to/novel.txt --stage 1
+
+# Stage 0 + 1 + 2: Preprocessing + Character Inventory + Boundary Detection
+python main.py path/to/novel.txt --stage 2
+
+# Stage 0 + 1 + 2 + 3: + Cue Annotation
+python main.py path/to/novel.txt --stage 3
+
+# Stage 0 + 1 + 2 + 3 + 4: Full pipeline up to Speaker Attribution
+python main.py path/to/novel.txt --stage 4
+
+# Stage 0 + 1 + 2 + 3 + 4 + 5: Full pipeline up to Dialogue Normalization
+python main.py path/to/novel.txt --stage 5
 ```
 
-### 4. Run Pipeline 1
+---
 
-```bash
-# Process a single file
-python main.py path/to/novel.txt
+## Validated Stages
 
-# Process a folder (one file per chapter)
-python main.py path/to/novel_folder/
+| Stage | Module | Status | Description |
+|-------|--------|--------|-------------|
+| **0** | `c0_preprocess` | ✅ Validated | Load, clean, chapter-split, scene-break flags, drop log |
+| **1** | `c1_inventory` | ✅ Validated | NER + coref + roles → character registry with aliases |
+| **2** | `c2_boundary` | ✅ Validated | Quote/sentence split, attribution grouping, scare quote detection |
+| **3** | `c3_cues` | ✅ Validated | Mention linking, location/time cues, POV tracking, inheritance |
+| **4** | `c4_speakers` | ✅ Validated | Speaker attribution cascade (tag → coref → nearest → alternation → context) |
+| **5** | `c5_dialogue` | ✅ Validated | Dialogue normalization (classify, merge split quotes, merge adjacent same-speaker, LLM rewrite stub) |
 
-# Specify output file
-python main.py path/to/novel.txt -o output/script.json
+---
 
-# Use custom config
-python main.py --config configs/custom.yaml path/to/novel.txt
+## Output Formats
 
-# Process raw text directly
-python main.py "Chapter 1\n\nHe said \"Hello.\"" --is-text
-```
-
-### 5. Run Pipeline 2 (VN Extractor)
-
-Pipeline 2 extracts ground-truth VNScript JSON from Ren'Py (.rpy) script files for evaluation comparison.
-
-```bash
-# Extract from a single .rpy file
-python main.py --pipeline 2 path/to/script.rpy
-
-# Extract from a folder of .rpy files (one file per label/event)
-python main.py --pipeline 2 path/to/vn_scripts/
-
-# Specify output file
-python main.py --pipeline 2 path/to/script.rpy -o output/ground_truth.json
-```
-
-**What Pipeline 2 extracts:**
-
-| Ren'Py Element | VNScript Mapping |
-|----------------|------------------|
-| `label` statements | `PlotEvent.label` (event identifier) |
-| `scene` / `show` with background | `Scenario.background` |
-| `show` / `hide` character sprites | `CharacterEntry.image_tag`, `renpy_var` |
-| Character definitions (`define e = Character(...)`) | `CharacterEntry.name`, `renpy_var`, `image_tag` |
-| Dialogue lines (`e "Hello"`) | `ScriptLine` with `speaker`, `type=dialogue` |
-| Narration (`"Text"` or `narrator "Text"`) | `ScriptLine` with `type=narration` |
-| Monologue / internal thought (`"Text"` with specific character) | `ScriptLine` with `type=monologue` |
-| Sprite expressions (`show eileen happy`) | `ScriptLine.emotions` (mapped via `configs/emotions.yaml`) |
-| `scene` transitions | Scenario boundaries (setting changes) |
-| `call` / `jump` to labels | Event flow (optional) |
-
-**Output:** Same VNScript JSON schema as Pipeline 1, with `source_type: "visual_novel"` and `pipeline: "extractor"`.
-
-### 6. Run Tests
-
-```bash
-# Run all tests
-pytest
-
-# Run with coverage
-pytest --cov=src
-
-# Run specific test file
-pytest tests/test_preprocess.py -v
-
-# Run slow integration tests (require spaCy models)
-pytest -m slow -v
-```
-
-## Project Structure
-
-```
-wn2vn/
-├── configs/
-│   ├── pipeline1.yaml          # Default Pipeline 1 configuration
-│   └── emotions.yaml           # Canonical emotions + Ren'Py expression map
-│
-├── data/
-│   ├── raw/
-│   │   ├── wn/                 # Input Web Novel files (.txt, .html, .epub)
-│   │   └── vn/                 # Ground-truth Ren'Py .rpy scripts
-│   └── output/
-│       ├── pipeline1_wn/       # Generated VNScript JSONs (and optional .rpy exports)
-│       └── pipeline2_vn/       # Extracted ground-truth VNScript JSONs
-│
-├── notebooks/
-│   ├── prototype.ipynb         # Interactive experimentation & model testing
-│   └── evaluation.ipynb        # Score visualizations & error analysis
-│
-├── src/
-│   ├── schema.py               # Shared Pydantic VNScript contract
-│   │
-│   ├── converter/              # PIPELINE 1: Web Novel -> VNScript JSON
-│   │   ├── preprocess.py       # Steps 1-3: HTML/text clean, chapter split, Corpus A
-│   │   ├── classifier.py       # Step 4: narration / dialogue / monologue
-│   │   ├── characters.py       # Steps 5-6: NER, alias merge, coref, speaker attribution
-│   │   ├── emotions.py         # Step 7: line-level & trigger-span emotion tagging
-│   │   ├── segmenter.py        # Step 8: setting detection & plot event grouping
-│   │   ├── exporter.py         # Step 9: JSON serializer & Jinja2 .rpy exporter
-│   │   └── pipeline.py         # Orchestrates Steps 1-9 end-to-end
-│   │
-│   ├── extractor/              # PIPELINE 2: Ren'Py .rpy -> VNScript JSON
-│   │   └── renpy_parser.py     # Parses labels, scenes, sprites/emotions, and lines
-│   │
-│   └── eval/                   # EVALUATION: Pipeline 1 vs. Pipeline 2
-│       ├── aligner.py          # Needleman-Wunsch fuzzy line aligner
-│       └── metrics.py          # Weighted scoring (events, speakers, lines, emotions)
-│
-├── tests/
-│   ├── test_preprocess.py      # Unit tests for Steps 1-3
-│   ├── test_classifier.py      # Unit tests for Step 4
-│   ├── test_characters.py      # Unit tests for Steps 5-6
-│   ├── test_emotions.py        # Unit tests for Step 7
-│   ├── test_segmenter.py       # Unit tests for Step 8
-│   ├── test_extractor.py       # Unit tests for Ren'Py parser
-│   └── test_eval.py            # Unit tests for alignment & scoring
-│
-├── main.py                     # CLI entry point for Pipeline 1, Pipeline 2, or Eval
-├── pyproject.toml              # Pytest & project configuration
-├── requirements.txt            # Pinned dependencies
-└── README.md                   # This file
-```
-
-## Configuration
-
-Pipeline 1 is configured via YAML (`configs/pipeline1.yaml` by default):
-
-```yaml
-preprocess:
-  single_newline_paragraphs: false
-  drop_noise: true
-  extra_noise_patterns: []
-
-classifier:
-  model: "rules"              # "rules" or "bart_zeroshot"
-  confidence_threshold: 0.7
-  device: "auto"              # "cpu", "cuda", "mps", "auto"
-  batch_size: 16
-
-characters:
-  ner_model: "spacy_sm"       # "spacy_sm", "spacy_trf", "flair"
-  coref_model: "fastcoref"    # "fastcoref", "lingmess"
-  fuzzy_threshold: 85
-  title_prefixes: []          # custom title prefixes
-  attribution_window: 3
-  use_alternation: true
-
-emotions:
-  model: "nrc"                # "nrc", "distilroberta", "go_emotions"
-  return_spans: true
-  min_words_for_emotion: 1
-  dominant_top_k: 1
-  device: "auto"
-  batch_size: 16
-
-segmenter:
-  method: "embedding"         # "embedding", "texttiling", "hybrid"
-  window_size: 10
-  threshold: 0.5
-  use_weak_labels: true
-  min_segment_length: 3
-  time_detection: "rules"     # "rules", "dateparser"
-  setting_prototypes: "auto"
-  pov_tracking: true
-  min_pov_run_lines: 5
-  min_pov_run_ratio: 0.2
-```
-
-### Model Options
-
-| Component | Options | Notes |
-|-----------|---------|-------|
-| **Classifier** | `rules` (default), `bart_zeroshot` | BART requires `transformers` + `torch` |
-| **NER** | `spacy_sm` (default), `spacy_trf`, `flair` | `spacy_trf` needs `en_core_web_trf` model |
-| **Coreference** | `fastcoref` (default), `lingmess` | Both require `fastcoref` package |
-| **Emotions** | `nrc` (default), `distilroberta`, `go_emotions` | ML models need `transformers` + `torch` |
-| **Segmentation** | `embedding` (default), `texttiling`, `hybrid` | Embedding uses `sentence-transformers` |
-
-## Output Format (VNScript JSON)
-
+### Stage 0: PreprocessResult
 ```json
 {
-  "meta": {
-    "title": "Novel Title",
-    "source_type": "web_novel",
-    "pipeline": "converter",
-    "schema_version": "1.0.0",
-    "generated_at": "2024-01-15T10:30:00Z",
-    "models": {
-      "preprocess": "trafilatura+regex",
-      "classifier": "rules",
-      "characters": "spacy_sm+rapidfuzz",
-      "emotions": "nrc",
-      "segmenter": "embedding"
-    }
-  },
-  "characters": [
+  "stage": 0,
+  "chapters": [
     {
-      "id": "char_001",
-      "name": "Lin Feng",
-      "aliases": ["Lin Feng", "Young Master Lin", "Feng-er"],
-      "renpy_var": null,
-      "image_tag": null
+      "index": 1,
+      "title": "Chapter 1",
+      "paragraphs": [
+        {"index": 1, "text": "...", "scene_break_before": false}
+      ]
     }
   ],
-  "events": [
+  "drop_log": [
+    {"chapter": 1, "paragraph": 5, "reason": "scene_break", "text_preview": "***", "pattern_matched": "..."}
+  ]
+}
+```
+
+### Stage 1: CharacterInventory
+```json
+{
+  "stage": 1,
+  "chapters": [...],
+  "drop_log": [...],
+  "characters": [
     {
-      "id": "evt_001",
+      "id": "char_abc123",
+      "canonical_name": "Lin Feng",
+      "display_name": "Lin Feng",
+      "speaker_label": "Lin Feng",
+      "kind": "named",
+      "aliases": ["Lin Feng", "Young Master Lin", "Feng"],
+      "mentions": 42,
+      "first_person": false
+    }
+  ],
+  "narrator_id": "char_xyz789",
+  "registry": {"lin feng": "char_abc123", "young master lin": "char_abc123"},
+  "mention_index": [
+    {"text": "Lin Feng", "chapter": 1, "paragraph": 5, "line_idx": 0, "char_start": 10, "char_end": 18, "is_pronoun": false, "resolved_to": "char_abc123"}
+  ]
+}
+```
+
+### Stage 2: Corpus B (RawLine)
+```json
+{
+  "stage": 2,
+  "chapters": [...],
+  "drop_log": [...],
+  "characters": [...],
+  "narrator_id": "char_abc123",
+  "registry": {"lin feng": "char_abc123"},
+  "mention_index": [...],
+  "lines": [
+    {
+      "index": 0,
       "chapter": 1,
-      "summary": null,
-      "label": null,
-      "characters": ["char_001", "char_002"],
-      "scenarios": [
-        {
-          "id": "scn_001_000",
-          "name": "sect courtyard",
-          "time": "morning",
-          "background": null,
-          "lines": [
-            {
-              "id": "ln_001_001_000",
-              "text": "Lin Feng drew his sword.",
-              "type": "narration",
-              "speaker": null,
-              "emotions": [],
-              "source_ref": {"chapter": 1, "paragraph": 1, "char_start": 0, "char_end": 20}
-            },
-            {
-              "id": "ln_001_001_001",
-              "text": "I will win!",
-              "type": "dialogue",
-              "speaker": "char_001",
-              "emotions": [
-                {"label": "joy", "score": 0.8, "trigger": {"text": "win", "start": 8, "end": 11}}
-              ],
-              "source_ref": {"chapter": 1, "paragraph": 1, "char_start": 22, "char_end": 31}
-            }
-          ]
-        }
-      ]
+      "paragraph": 1,
+      "text": "Hello, world!",
+      "quoted": true,
+      "italic": false,
+      "char_start": 1,
+      "char_end": 13,
+      "scare_quote": false,
+      "scene_break_before": false,
+      "group_id": 1,
+      "tag_of": 2
+    },
+    {
+      "index": 1,
+      "chapter": 1,
+      "paragraph": 1,
+      "text": "he said",
+      "quoted": false,
+      "italic": false,
+      "char_start": 15,
+      "char_end": 22,
+      "scare_quote": false,
+      "scene_break_before": false,
+      "group_id": 1,
+      "tag_of": null
     }
   ]
 }
 ```
 
-## Evaluation Framework
+**Line types:**
+- `quoted=true, scare_quote=false` → Dialogue
+- `scare_quote=true` → Scare quote (e.g., "necessary evil")
+- `italic=true` → Internal monologue / thought
+- `quoted=false, scare_quote=false, italic=false` → Narration
 
-Compare Pipeline 1 output (predicted) against Pipeline 2 output (ground truth).
+**Grouping:**
+- `group_id` clusters a quote with its attribution tag(s)
+- `tag_of` points to the attribution line index (for quotes)
+- Internal tags (between two quotes) give both quotes the same `group_id` and `tag_of`
 
-```bash
-# Run evaluation
-python main.py --eval path/to/pipeline1_output.json path/to/pipeline2_output.json
-
-# With custom weights
-python main.py --eval pred.json truth.json --weights events=0.3,speakers=0.3,lines=0.2,emotions=0.2
+### Stage 3: Corpus C (CuedLine)
+```json
+{
+  "stage": 3,
+  "chapters": [...],
+  "drop_log": [...],
+  "characters": [...],
+  "narrator_id": "char_abc123",
+  "registry": {"lin feng": "char_abc123"},
+  "mention_index": [...],
+  "lines": [
+    {
+      "index": 0,
+      "chapter": 1,
+      "paragraph": 1,
+      "text": "Lin Feng stood in the sect courtyard.",
+      "quoted": false,
+      "italic": false,
+      "char_start": 0,
+      "char_end": 38,
+      "scare_quote": false,
+      "scene_break_before": false,
+      "group_id": null,
+      "tag_of": null,
+      "mentions": [
+        {"text": "Lin Feng", "chapter": 1, "paragraph": 1, "line_idx": 0, "char_start": 0, "char_end": 8, "is_pronoun": false, "resolved_to": "char_8322d805"}
+      ],
+      "loc_cue": "sect courtyard",
+      "loc_inherited": false,
+      "time_cue": null,
+      "time_inherited": true,
+      "pov_character": "char_8322d805"
+    }
+  ]
+}
 ```
 
-**Alignment:** Needleman-Wunsch algorithm with fuzzy line matching (character + text similarity).
+**Cue types:**
+- `mentions` → linked character mentions with registry IDs
+- `loc_cue` → detected setting (e.g., "sect courtyard", "forest at night")
+- `time_cue` → TimeOfDay enum (MORNING, DAY, AFTERNOON, SUNSET, NIGHT)
+- `pov_character` → explicit POV from italic/monologue lines
 
-**Metrics (weighted):**
-- **Events** (0.3): Event boundary accuracy, scenario grouping
-- **Speakers** (0.3): Character attribution precision/recall
-- **Lines** (0.2): Line-type classification (narration/dialogue/monologue)
-- **Emotions** (0.2): Emotion label + trigger span overlap
-
-Output: JSON report with per-event scores, confusion matrices, and aggregate F1.
-
-## Emotion System
-
-Canonical emotions (from `configs/emotions.yaml`):
-
-| Emotion | Ren'Py Expression | NRC Source |
-|---------|-------------------|------------|
-| `neutral` | `normal` | - |
-| `joy` | `smile` | joy, positive, trust |
-| `sadness` | `sad` | sadness, negative |
-| `anger` | `angry` | anger, disgust |
-| `fear` | `scared` | fear |
-| `surprise` | `surprised` | surprise, anticipation |
-| `disgust` | `disgusted` | disgust |
-
-## Input Formats
-
-| Format | Description |
-|--------|-------------|
-| `.txt` / `.md` | Plain text, one chapter per file (folder) or single file |
-| `.html` / `.htm` / `.xhtml` | Web pages (uses trafilatura for main content extraction) |
-| `.epub` | E-book format (reads spine order) |
-| Folder | Directory of chapter files (sorted naturally: ch_1, ch_2, ch_10) |
-
-## Development
-
-### Adding a New Test
-
-```bash
-# Create test file in tests/
-# Run with: pytest tests/test_new_feature.py -v
+### Stage 4: Corpus D (AttributedLine)
+```json
+{
+  "stage": 4,
+  "chapters": [...],
+  "drop_log": [...],
+  "characters": [...],
+  "narrator_id": "char_abc123",
+  "registry": {"lin feng": "char_abc123"},
+  "mention_index": [...],
+  "lines": [
+    {
+      "index": 0,
+      "chapter": 1,
+      "paragraph": 1,
+      "text": "I will win,",
+      "quoted": true,
+      "italic": false,
+      "char_start": 1,
+      "char_end": 10,
+      "scare_quote": false,
+      "scene_break_before": false,
+      "group_id": 1,
+      "tag_of": 1,
+      "mentions": [],
+      "loc_cue": "sect courtyard",
+      "loc_inherited": false,
+      "time_cue": "MORNING",
+      "time_inherited": false,
+      "pov_character": null,
+      "speaker_id": "char_8322d805",
+      "speaker_conf": 0.95,
+      "speaker_method": "tag"
+    }
+  ]
+}
 ```
 
-### Code Style
+**Attribution fields:**
+- `speaker_id` → Character.id or null
+- `speaker_conf` → confidence score (0.0-1.0)
+- `speaker_method` → "tag" | "coref" | "nearest" | "alternation" | "context" | "llm" | "unknown"
 
-```bash
-# Lint (optional)
-ruff check src/
-
-# Type check (optional)
-mypy src/
+### Stage 5: Corpus E (DialogueLine)
+```json
+{
+  "stage": 5,
+  "chapters": [...],
+  "drop_log": [...],
+  "characters": [...],
+  "narrator_id": "char_abc123",
+  "registry": {"lin feng": "char_abc123"},
+  "mention_index": [...],
+  "lines": [
+    {
+      "index": 0,
+      "chapter": 1,
+      "paragraph": 1,
+      "text": "I will win",
+      "quoted": true,
+      "italic": false,
+      "char_start": 1,
+      "char_end": 10,
+      "scare_quote": false,
+      "scene_break_before": false,
+      "group_id": 1,
+      "tag_of": 1,
+      "mentions": [],
+      "loc_cue": "sect courtyard",
+      "loc_inherited": false,
+      "time_cue": "MORNING",
+      "time_inherited": false,
+      "pov_character": null,
+      "speaker_id": "char_8322d805",
+      "speaker_conf": 0.95,
+      "speaker_method": "tag",
+      "kind": "spoken",
+      "is_thought": false,
+      "raw_text": "I will win",
+      "stripped_tag": "he said",
+      "rewritten": false
+    },
+    {
+      "index": 1,
+      "chapter": 1,
+      "paragraph": 1,
+      "text": "*I must win*",
+      "quoted": false,
+      "italic": true,
+      "char_start": 12,
+      "char_end": 24,
+      "scare_quote": false,
+      "scene_break_before": false,
+      "group_id": null,
+      "tag_of": null,
+      "mentions": [],
+      "loc_cue": "sect courtyard",
+      "loc_inherited": false,
+      "time_cue": "MORNING",
+      "time_inherited": true,
+      "pov_character": "char_8322d805",
+      "speaker_id": null,
+      "speaker_conf": 0.0,
+      "speaker_method": null,
+      "kind": "thought",
+      "is_thought": true,
+      "raw_text": "*I must win*",
+      "stripped_tag": null,
+      "rewritten": false
+    }
+  ]
+}
 ```
 
-### Optional Dependencies
+**Dialogue kinds:**
+- `kind="narration"` → Narrative text (no speaker, not quoted)
+- `kind="spoken"` → Dialogue with speaker attribution
+- `kind="thought"` → Internal monologue (italic, classified as thought)
 
-For advanced ML models, install the optional dependencies:
+**Normalization fields:**
+- `raw_text` → Original text before normalization (merged split quotes, stripped tags)
+- `stripped_tag` → Attribution tag removed during merge (e.g., "he said")
+- `rewritten` → True if D2 LLM rewriting was applied (stubbed for now)
 
-```bash
-# For BART zero-shot classifier, DistilRoBERTa, GoEmotions
-pip install transformers torch accelerate
+---
 
-# For Flair NER (alternative to spaCy)
-pip install flair
+## Configuration
+
+Edit `configs/pipeline1.yaml`:
+
+### Stage 0: PreprocessConfig
+```yaml
+preprocess:
+  single_newline_paragraphs: false
+  drop_noise: true
+  extra_noise_patterns: []
 ```
 
-## Troubleshooting
+### Stage 1: CharacterConfig
+```yaml
+characters:
+  ner_model: "spacy_trf"           # spacy_trf | spacy_sm | flair
+  coref_model: "fastcoref"         # fastcoref | lingmess | none
+  fuzzy_threshold: 85
+  title_prefixes: [...]            # Custom title prefixes
+  min_mentions_for_character: 2
+  narrator_detection: true
+  narrator_min_consistency: 0.8
+```
 
-### spaCy model not found
+### Stage 2: BoundaryConfig
+```yaml
+boundary:
+  sentence_splitter: "spacy"        # "spacy" | "pysbd"
+  quote_pairs:                      # Quote styles to detect
+    "“": "”"
+    '"': '"'
+    "«": "»"
+    "「": "」"
+    "『": "』"
+    "‹": "›"
+  custom_attribution_verbs: []      # Additional verbs beyond defaults
+  max_attribution_distance: 200     # Max chars from quote to tag
+  scare_quote_threshold: 4          # Score threshold for scare quotes
+  scare_quote_max_tag_distance: 200 # Max distance to tag for scoring
+```
+
+### Stage 3: CuesConfig
+```yaml
+cues:
+  mention_linking:
+    min_match_score: 3
+    context_weights:
+      quoted_dialogue: 10
+      italic_thought: 8
+      narration: 3
+      scare_quote: -5
+      near_attribution_tag: 5
+
+  setting:
+    method: "hybrid"                # "rules" | "embedding" | "hybrid"
+    embedding_threshold: 0.65
+    keyword_dict_path: "auto"
+    inherit: true
+    reset_on_scene_break: true
+
+  time:
+    method: "rules"                 # "rules" | "dateparser"
+    inherit: true
+    reset_on_scene_break: true
+
+  pov:
+    track_explicit: true
+    track_dialogue_speaker: true
+```
+
+### Stage 4: SpeakerConfig
+```yaml
+speaker:
+  attribution_window: 3             # Lines back for nearest/context search
+  use_alternation: true             # Enable A/B alternation for 2-speaker dialogue
+  min_confidence: 0.7               # Threshold to assign speaker
+  llm_fallback: false               # Enable LLM fallback for low-confidence
+  llm_model: "gpt-4o-mini"
+  llm_confidence_threshold: 0.7
+```
+
+### Stage 5: DialogueConfig
+```yaml
+dialogue:
+  classifier: "rules"               # "rules" | "bart_zeroshot"
+  confidence_threshold: 0.7
+  llm_fallback: false               # D2: LLM rewriting (stubbed)
+  llm_model: "gpt-4o-mini"
+  llm_confidence_threshold: 0.7
+  merge_adjacent_same_speaker: true # Merge consecutive same-speaker quoted lines
+  thought_min_words: 3              # Minimum words to classify italic as thought
+```
+
+### Stage 6 (Future): EmotionConfig
+```yaml
+emotions:
+  model: "nrc"                      # "nrc" | "distilroberta" | "go_emotions"
+  return_spans: true
+  min_words_for_emotion: 1
+  dominant_top_k: 1
+  device: "auto"
+  batch_size: 16
+```
+
+### Stage 7 (Future): SegmenterConfig
+```yaml
+segmenter:
+  method: "embedding"               # "texttiling" | "embedding" | "hybrid"
+  window_size: 10
+  threshold: 0.5
+  use_weak_labels: true             # Use *** breaks from preprocess as weak supervision
+  min_segment_length: 3
+  time_detection: "rules"
+  setting_prototypes: "auto"
+  pov_tracking: true
+  min_pov_run_lines: 5
+  min_pov_run_ratio: 0.2
+  pov_persistence_window: 5
+```
+
+### ExporterConfig
+```yaml
+exporter:
+  format: "json"                    # "json" | "renpy" | "both"
+  output_dir: "data/output"
+  dialogue_box_limit: 280
+  auto_split_long_lines: false
+  include_source_refs: true
+  include_emotions: true
+  include_stats: true
+```
+
+---
+
+## Key Improvements in v2
+
+### Stage 0 (Preprocessing)
+
+| Area | v1 | v2 |
+|------|-----|-----|
+| **Promo detection** | False positives | Word boundaries + CTA verb + length gate |
+| **Scene breaks** | Matched `...` | Only `***`, `---`, `###`, `~~~`, etc. (3+ markers) |
+| **Drop logging** | Silent discard | Full audit trail: reason, location, preview, pattern |
+| **Document boundaries** | `\f` | `\f\f` with newline padding, logged |
+
+### Stage 1 (Character Inventory)
+
+| Feature | Description |
+|---------|-------------|
+| **Three-pass extraction** | NER → Affix expansion → Clustering |
+| **Affix handling** | Title prefixes (xianxia/general/JP/KR), nickname suffixes |
+| **Name conventions** | Western (Given Surname) vs Chinese (Surname Given) |
+| **Surname aliases** | Western only (Wheeler → Marion Wheeler); Chinese NOT merged |
+| **Coreference** | Optional fastcoref/lingmess for pronoun resolution |
+| **Role extraction** | "the elder", "a guard", etc. from narration |
+| **Narrator detection** | First-person ratio threshold (default 0.8) |
+| **Stable IDs** | MD5 hash of canonical name for cross-run consistency |
+
+### Stage 2 (Boundary Detection)
+
+| Feature | Description |
+|---------|-------------|
+| **Quote-first splitting** | Dialogue kept whole; narration split by sentence |
+| **Attribution grouping** | `group_id` + `tag_of` link quotes to tags |
+| **Internal tag handling** | `"A," he said, "B."` → same group, shared tag |
+| **Scare quote detection** | Scoring-based with legitimate dialogue allowlist |
+| **Multi-paragraph quotes** | Carryover stack with absolute offsets |
+| **Scene break flagging** | `scene_break_before` on first line after `***` |
+| **Italic preservation** | `*thought*` boundaries respected |
+| **Multi-language quotes** | Western, French, Chinese, Japanese styles |
+
+### Stage 3 (Cue Annotation)
+
+| Feature | Description |
+|---------|-------------|
+| **Mention linking** | Weighted registry lookup (quoted=10, italic=8, narration=3) |
+| **Location cues** | 30+ settings via keywords → embedding fallback |
+| **Time cues** | 5 TimeOfDay categories via phrase matching |
+| **POV tracking** | Explicit from italic lines, inherited from narration focus |
+| **Inheritance** | Location/time/POV cascade across lines |
+| **Scene break reset** | Hard reset of all cues |
+
+### Stage 4 (Speaker Attribution)
+
+| Feature | Description |
+|---------|-------------|
+| **Cascade strategy** | Tag → coref → nearest → alternation → context |
+| **Confidence scoring** | 0.95 (tag) → 0.85 (coref) → 0.7 (nearest) → 0.6 (alternation) → 0.5 (context) |
+| **Min confidence filter** | Default 0.7 prevents low-quality assignments |
+| **Full lineage** | Preserves CuedLine → RawLine chain |
+| **LLM fallback** | Config-gated for production use |
+
+### Stage 5 (Dialogue Normalization)
+
+| Feature | Description |
+|---------|-------------|
+| **D1: Rule-based classification** | narration / spoken / thought via heuristics |
+| **Split quote merging** | Merges lines sharing `group_id` (handles internal tags, scene breaks) |
+| **Adjacent same-speaker merge** | Combines consecutive quoted lines from same speaker |
+| **Tag stripping** | Removes attribution tags ("he said") into `stripped_tag` field |
+| **D2: LLM rewriting (stub)** | Reported → direct speech, narrated thoughts → thought lines |
+
+---
+
+## Dependencies
+
 ```bash
+# Core
+pip install pydantic pyyaml trafilatura charset-normalizer rapidfuzz
+
+# NLP
+pip install spacy sentence-transformers numpy
+
+# SpaCy model (required)
 python -m spacy download en_core_web_sm
-# or for transformer model:
-python -m spacy download en_core_web_trf
+# For better NER: python -m spacy download en_core_web_trf
+
+# Optional ML (better coref, transformers)
+pip install transformers torch fastcoref
 ```
 
-### fastcoref unavailable
+---
+
+## Testing
+
 ```bash
-pip install fastcoref
-# Note: may require specific torch version compatibility
+# Stage 0 tests
+pytest tests/convert/test_0_preprocess.py -v
+
+# Stage 1 tests
+pytest tests/convert/test_1_inventory.py -v
+
+# Stage 2 tests
+pytest tests/convert/test_2_boundary.py -v
+
+# Stage 3 tests
+pytest tests/convert/test_3_cues.py -v
+
+# Stage 4 tests
+pytest tests/convert/test_4_speakers.py -v
+
+# Stage 5 tests
+pytest tests/convert/test_5_dialogue.py -v
+
+# All stages
+pytest tests/convert/ -v
 ```
 
-### Import errors for sentence-transformers
+---
+
+## Directory Structure
+
+```
+src/converter/
+├── c0_preprocess.py     # Stage 0
+├── c0b_clean_names.py   # Name cleaning utilities
+├── c1_inventory.py      # Stage 1
+├── c2_boundary.py       # Stage 2
+├── c3_cues.py           # Stage 3
+├── c4_speakers.py       # Stage 4
+├── c5_dialogue.py       # Stage 5
+├── config.py            # Typed configs + YAML loading
+├── models.py            # Dataclasses (Chapter, Paragraph, PreprocessResult, RawLine, CuedLine, AttributedLine, DialogueLine, etc.)
+└── constants.py         # Shared verb lists, quote pairs, patterns
+
+tests/convert/
+├── test_0_preprocess.py
+├── test_1_inventory.py
+├── test_2_boundary.py
+├── test_3_cues.py
+├── test_4_speakers.py
+└── test_5_dialogue.py
+
+configs/
+└── pipeline1.yaml
+```
+
+---
+
+## Running Tests
+
+Replace `stage_num` with the corresponding stage to be executed to.  
 ```bash
-pip install sentence-transformers
+# Single file (text, HTML, or EPUB)
+python main.py data/raw/rezero/rezero-part-1.txt --stage stage_num
+python main.py data/raw/antimemetics/2_novel.html --stage stage_num
+
+# Folder of chapters (one file per chapter)
+python main.py data/raw/antimemetics/ --stage stage_num
+python main.py data/raw/rezero/ --stage stage_num
+
+# With output file
+python main.py data/raw/rezero/rezero-part-1.txt --stage stage_num -o output.json
 ```
 
-### Memory issues with transformer models
-- Use `device: "cpu"` in config
-- Reduce `batch_size` in classifier/emotions/segmenter configs
-- Use smaller models (e.g., `spacy_sm` instead of `spacy_trf`)
+---
 
-## License
+## Extending the Pipeline
 
-MIT License - see LICENSE file for details.
+Stages 0-5 are now validated. Future stages will be added incrementally:
+
+1. Create `c6_emotions.py` with emotion tagging logic
+2. Add `EmotionConfig` to `config.py` (already present)
+3. Add stage to `main.py`
+4. Write tests in `tests/convert/test_6_emotions.py`
+
+Each stage receives only what it needs and outputs a clean dataclass — no hidden state.

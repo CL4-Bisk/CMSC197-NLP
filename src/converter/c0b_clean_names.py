@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Optional
 
-from src.converterv2.models import Chapter, Paragraph, PreprocessResult
+from src.converter.models import Chapter, Paragraph, PreprocessResult
 
 # --------------------------------------------------------------------------- #
 # Data structures

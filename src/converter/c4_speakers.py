@@ -13,15 +13,15 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-from src.converterv2.config import SpeakerConfig
-from src.converterv2.constants import (
+from src.converter.config import SpeakerConfig
+from src.converter.constants import (
     DEFAULT_ATTRIBUTION_VERBS,
     STRONG_ATTRIBUTION_VERBS,
     build_verb_config,
     make_attribution_regex,
     is_attribution_context,
 )
-from src.converterv2.models import (
+from src.converter.models import (
     AttributedLine,
     Character,
     CharacterInventory,
@@ -279,11 +279,11 @@ def cues_to_attributed(
 
 if __name__ == "__main__":
     import sys
-    from src.converterv2.c0_preprocess import preprocess
-    from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-    from src.converterv2.c2_boundary import split_boundary
-    from src.converterv2.c3_cues import annotate_cues
-    from src.converterv2.config import load_config
+    from src.converter.c0_preprocess import preprocess
+    from src.converter.c1_inventory import build_inventory, CharacterConfig
+    from src.converter.c2_boundary import split_boundary
+    from src.converter.c3_cues import annotate_cues
+    from src.converter.config import load_config
 
     text = sys.argv[1] if len(sys.argv) > 1 else (
         "Chapter 1\n\n"

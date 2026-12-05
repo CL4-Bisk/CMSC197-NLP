@@ -1,10 +1,10 @@
 """Tests for Pipeline 1 v2, Stage 3: Cue Annotation (Corpus C)."""
 import pytest
 
-from src.converterv2.c0_preprocess import preprocess
-from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-from src.converterv2.c2_boundary import split_boundary
-from src.converterv2.c3_cues import (
+from src.converter.c0_preprocess import preprocess
+from src.converter.c1_inventory import build_inventory, CharacterConfig
+from src.converter.c2_boundary import split_boundary
+from src.converter.c3_cues import (
     annotate_cues,
     CuesConfig,
     _detect_setting_rules,
@@ -12,9 +12,9 @@ from src.converterv2.c3_cues import (
     _find_mention_candidates,
     _resolve_overlapping_matches,
 )
-from src.converterv2.constants import SETTING_KEYWORDS, TIME_PHRASES
-from src.converterv2.models import TimeOfDay
-from src.converterv2.config import load_config
+from src.converter.constants import SETTING_KEYWORDS, TIME_PHRASES
+from src.converter.models import TimeOfDay
+from src.converter.config import load_config
 
 
 def run_full_pipeline(text: str) -> tuple:
@@ -96,8 +96,8 @@ def test_detect_time_none():
 # --------------------------------------------------------------------------- #
 
 def test_find_mention_candidates_quoted():
-    from src.converterv2.c2_boundary import split_boundary
-    from src.converterv2.config import load_config
+    from src.converter.c2_boundary import split_boundary
+    from src.converter.config import load_config
 
     text = 'Chapter 1\n\nLin Feng said, "I will win."'
     prep = preprocess(text, is_text=True)
@@ -115,8 +115,8 @@ def test_find_mention_candidates_quoted():
 
 
 def test_find_mention_candidates_narration():
-    from src.converterv2.c2_boundary import split_boundary
-    from src.converterv2.config import load_config
+    from src.converter.c2_boundary import split_boundary
+    from src.converter.config import load_config
 
     text = "Chapter 1\n\nLin Feng stood in the courtyard."
     prep = preprocess(text, is_text=True)
@@ -133,8 +133,8 @@ def test_find_mention_candidates_narration():
 
 
 def test_find_mention_candidates_italic():
-    from src.converterv2.c2_boundary import split_boundary
-    from src.converterv2.config import load_config
+    from src.converter.c2_boundary import split_boundary
+    from src.converter.config import load_config
 
     text = "Chapter 1\n\n*I must go,* Lin thought."
     prep = preprocess(text, is_text=True)
@@ -151,8 +151,8 @@ def test_find_mention_candidates_italic():
 
 
 def test_find_mention_candidates_scare_quote():
-    from src.converterv2.c2_boundary import split_boundary
-    from src.converterv2.config import load_config
+    from src.converter.c2_boundary import split_boundary
+    from src.converter.config import load_config
 
     text = 'Chapter 1\n\nHe called it a "necessary evil".'
     prep = preprocess(text, is_text=True)
@@ -170,7 +170,7 @@ def test_find_mention_candidates_scare_quote():
 
 
 def test_resolve_overlapping_matches():
-    from src.converterv2.c3_cues import _MatchCandidate
+    from src.converter.c3_cues import _MatchCandidate
 
     candidates = [
         _MatchCandidate("char_1", "lin feng", 0, 8, 10, "quoted"),

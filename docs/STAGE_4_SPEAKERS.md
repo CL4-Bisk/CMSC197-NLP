@@ -1,6 +1,6 @@
 # Stage 4: Speaker Attribution (c4_speakers)
 
-**Module:** `src/converterv2/c4_speakers.py`  
+**Module:** `src/converter/c4_speakers.py`  
 **Config:** `SpeakerConfig`  
 **Input:** `list[CuedLine]` (Corpus C) + `CharacterInventory`  
 **Output:** `list[AttributedLine]` (Corpus D)
@@ -189,12 +189,12 @@ class AttributedLine:
 ## API
 
 ```python
-from src.converterv2.c0_preprocess import preprocess
-from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-from src.converterv2.c2_boundary import split_boundary
-from src.converterv2.c3_cues import annotate_cues, CuesConfig
-from src.converterv2.c4_speakers import assign_speakers, SpeakerConfig
-from src.converterv2.config import load_config
+from src.converter.c0_preprocess import preprocess
+from src.converter.c1_inventory import build_inventory, CharacterConfig
+from src.converter.c2_boundary import split_boundary
+from src.converter.c3_cues import annotate_cues, CuesConfig
+from src.converter.c4_speakers import assign_speakers, SpeakerConfig
+from src.converter.config import load_config
 
 # Full pipeline to Stage 4
 cfg = load_config("configs/pipeline1.yaml")
@@ -219,7 +219,7 @@ for al in attributed:
 ## Convenience Function
 
 ```python
-from src.converterv2.c4_speakers import cues_to_attributed
+from src.converter.c4_speakers import cues_to_attributed
 
 attributed = cues_to_attributed(cues, inventory, config.speaker)
 ```
@@ -269,7 +269,7 @@ Attributed lines: 12
 
 ```bash
 # Unit tests
-PYTHONPATH=. pytest tests/convert_v2/test_4_speakers.py -v
+PYTHONPATH=. pytest tests/convert/test_4_speakers.py -v
 
 # Key test categories:
 # - Strategy 1: tag parsing (pre, post, internal, colon, pronoun, titles)

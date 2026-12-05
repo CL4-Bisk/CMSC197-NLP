@@ -1,6 +1,6 @@
 # Stage 1: Character Inventory (c1_inventory)
 
-**Module:** `src/converterv2/c1_inventory.py`  
+**Module:** `src/converter/c1_inventory.py`  
 **Config:** `CharacterConfig`  
 **Input:** `PreprocessResult` (chapters with paragraphs + drop_log)  
 **Output:** `CharacterInventory`
@@ -344,8 +344,8 @@ class Mention:
 ## API
 
 ```python
-from src.converterv2.c0_preprocess import preprocess
-from src.converterv2.c1_inventory import build_inventory, CharacterConfig, CharacterInventory
+from src.converter.c0_preprocess import preprocess
+from src.converter.c1_inventory import build_inventory, CharacterConfig, CharacterInventory
 
 # Stage 0
 result = preprocess("path/to/novel")
@@ -368,10 +368,10 @@ char = inventory.registry["wheeler"]  # O(1)
 
 ```bash
 # Unit tests (no spaCy)
-PYTHONPATH=. pytest tests/convert_v2/test_1_inventory.py -v
+PYTHONPATH=. pytest tests/convert/test_1_inventory.py -v
 
 # Integration tests (require en_core_web_sm)
-PYTHONPATH=. pytest tests/convert_v2/test_1_inventory.py -v -m slow
+PYTHONPATH=. pytest tests/convert/test_1_inventory.py -v -m slow
 
 # Key test categories:
 # - Title stripping: with/without periods, compound prefixes

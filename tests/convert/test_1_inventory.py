@@ -1,8 +1,8 @@
 """Tests for Pipeline 1 v2, Stage 1: Character Inventory."""
 import pytest
 
-from src.converterv2.c0_preprocess import preprocess, PreprocessConfig
-from src.converterv2.c1_inventory import (
+from src.converter.c0_preprocess import preprocess, PreprocessConfig
+from src.converter.c1_inventory import (
     build_inventory,
     CharacterConfig,
     Character,
@@ -70,7 +70,7 @@ def test_normalize_strips_titles_and_punctuation():
 
 
 def test_normalize_strips_nickname_suffixes():
-    from src.converterv2.c1_inventory import _normalize_for_matching, _strip_nickname_suffixes
+    from src.converter.c1_inventory import _normalize_for_matching, _strip_nickname_suffixes
     assert _strip_nickname_suffixes("Emilia-tan") == "Emilia"
     assert _strip_nickname_suffixes("Subaru-kun") == "Subaru"
     assert _strip_nickname_suffixes("Rem-rin") == "Rem"
@@ -105,7 +105,7 @@ def test_non_pronouns():
 # --------------------------------------------------------------------------- #
 
 def test_first_person_ratio():
-    from src.converterv2.models import Paragraph
+    from src.converter.models import Paragraph
     paras = [
         Paragraph(index=1, text="I walked down the path."),
         Paragraph(index=2, text="My heart raced."),
@@ -114,7 +114,7 @@ def test_first_person_ratio():
     assert _first_person_ratio(paras) == 2/3
 
 def test_first_person_ratio_zero():
-    from src.converterv2.models import Paragraph
+    from src.converter.models import Paragraph
     paras = [
         Paragraph(index=1, text="He walked down the path."),
         Paragraph(index=2, text="The wind blew."),

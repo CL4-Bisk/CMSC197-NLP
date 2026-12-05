@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Literal, Optional
 import yaml
 
-from src.converterv2.constants import (
+from src.converter.constants import (
     ALL_QUOTE_PAIRS,
     DEFAULT_ROLE_PATTERNS,
     DEFAULT_SETTING_PROTOTYPES,
@@ -30,14 +30,6 @@ class PreprocessConfig:
     extra_noise_patterns: tuple[str, ...] = ()
     # Note: quote_pairs moved to BoundaryConfig; kept here for backward compat if needed
     quote_pairs: dict[str, str] = field(default_factory=lambda: ALL_QUOTE_PAIRS)
-
-
-@dataclass(frozen=True)
-class ClassifierConfig:
-    model: Literal["rules", "bart_zeroshot"] = "rules"
-    confidence_threshold: float = 0.7
-    device: str = "auto"
-    batch_size: int = 16
 
 
 @dataclass(frozen=True)
@@ -178,7 +170,6 @@ class ExporterConfig:
 class PipelineConfig:
     """Top-level pipeline configuration."""
     preprocess: PreprocessConfig = field(default_factory=PreprocessConfig)
-    classifier: ClassifierConfig = field(default_factory=ClassifierConfig)
     characters: CharacterConfig = field(default_factory=CharacterConfig)
     boundary: BoundaryConfig = field(default_factory=BoundaryConfig)
     speaker: SpeakerConfig = field(default_factory=SpeakerConfig)
@@ -205,7 +196,6 @@ def load_config(path: str | Path) -> PipelineConfig:
 
     return PipelineConfig(
         preprocess=_build_preprocess_config(raw.get("preprocess", {})),
-        classifier=_build_classifier_config(raw.get("classifier", {})),
         characters=_build_character_config(raw.get("characters", {})),
         boundary=_build_boundary_config(raw.get("boundary", {})),
         speaker=_build_speaker_config(raw.get("speaker", {})),
@@ -223,15 +213,6 @@ def _build_preprocess_config(cfg: dict) -> PreprocessConfig:
         drop_noise=cfg.get("drop_noise", True),
         extra_noise_patterns=tuple(cfg.get("extra_noise_patterns", [])),
         quote_pairs=cfg.get("quote_pairs", {}),
-    )
-
-
-def _build_classifier_config(cfg: dict) -> ClassifierConfig:
-    return ClassifierConfig(
-        model=cfg.get("model", "rules"),
-        confidence_threshold=cfg.get("confidence_threshold", 0.7),
-        device=cfg.get("device", "auto"),
-        batch_size=cfg.get("batch_size", 16),
     )
 
 
@@ -382,7 +363,6 @@ def merge_config(base: PipelineConfig, overrides: dict) -> PipelineConfig:
     """Merge override dict into base config (for CLI/env overrides)."""
     return PipelineConfig(
         preprocess=_merge_dataclass(base.preprocess, overrides.get("preprocess", {})),
-        classifier=_merge_dataclass(base.classifier, overrides.get("classifier", {})),
         characters=_merge_dataclass(base.characters, overrides.get("characters", {})),
         boundary=_merge_dataclass(base.boundary, overrides.get("boundary", {})),
         speaker=_merge_dataclass(base.speaker, overrides.get("speaker", {})),

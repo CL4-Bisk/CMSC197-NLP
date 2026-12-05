@@ -1,6 +1,6 @@
 # Stage 5: Dialogue Normalization (c5_dialogue)
 
-**Module:** `src/converterv2/c5_dialogue.py`  
+**Module:** `src/converter/c5_dialogue.py`  
 **Config:** `DialogueConfig`  
 **Input:** `list[AttributedLine]` (Corpus D)  
 **Output:** `list[DialogueLine]` (Corpus E)
@@ -220,13 +220,13 @@ class DialogueLine:
 ## API
 
 ```python
-from src.converterv2.c0_preprocess import preprocess
-from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-from src.converterv2.c2_boundary import split_boundary
-from src.converterv2.c3_cues import annotate_cues, CuesConfig
-from src.converterv2.c4_speakers import cues_to_attributed, SpeakerConfig
-from src.converterv2.c5_dialogue import attributed_to_dialogue
-from src.converterv2.config import load_config
+from src.converter.c0_preprocess import preprocess
+from src.converter.c1_inventory import build_inventory, CharacterConfig
+from src.converter.c2_boundary import split_boundary
+from src.converter.c3_cues import annotate_cues, CuesConfig
+from src.converter.c4_speakers import cues_to_attributed, SpeakerConfig
+from src.converter.c5_dialogue import attributed_to_dialogue
+from src.converter.config import load_config
 
 # Full pipeline to Stage 5
 cfg = load_config("configs/pipeline1.yaml")
@@ -252,7 +252,7 @@ for dl in dialogue:
 ## Convenience Function
 
 ```python
-from src.converterv2.c5_dialogue import attributed_to_dialogue
+from src.converter.c5_dialogue import attributed_to_dialogue
 
 dialogue = attributed_to_dialogue(attributed, config.dialogue)
 ```
@@ -307,7 +307,7 @@ Sample:
 
 ```bash
 # Unit tests
-PYTHONPATH=. pytest tests/convert_v2/test_5_dialogue.py -v
+PYTHONPATH=. pytest tests/convert/test_5_dialogue.py -v
 
 # Key test categories:
 # - Classification: scare_quote→narration, italic→thought/emphasis, speaker→spoken, quoted→spoken

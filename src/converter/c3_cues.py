@@ -9,13 +9,13 @@ import re
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
-from src.converterv2.config import CuesConfig
-from src.converterv2.constants import (
+from src.converter.config import CuesConfig
+from src.converter.constants import (
     SETTING_KEYWORDS,
     _KEYWORD_TO_SETTING,
     TIME_PHRASES,
 )
-from src.converterv2.models import (
+from src.converter.models import (
     CuedLine,
     Mention,
     RawLine,
@@ -337,9 +337,9 @@ def preprocess_to_cues(
     config: CuesConfig | None = None,
 ) -> tuple[list[CuedLine], CharacterInventory]:
     """Run Stage 0 + Stage 1 + Stage 2 + Stage 3."""
-    from src.converterv2.c0_preprocess import preprocess
-    from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-    from src.converterv2.c2_boundary import split_boundary
+    from src.converter.c0_preprocess import preprocess
+    from src.converter.c1_inventory import build_inventory, CharacterConfig
+    from src.converter.c2_boundary import split_boundary
 
     prep_result = preprocess(source, config.preprocess if config else None, is_text=True)
     inventory = build_inventory(prep_result, config.characters if config else CharacterConfig())
@@ -350,9 +350,9 @@ def preprocess_to_cues(
 
 if __name__ == "__main__":
     import sys
-    from src.converterv2.c0_preprocess import preprocess
-    from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-    from src.converterv2.c2_boundary import split_boundary, BoundaryConfig
+    from src.converter.c0_preprocess import preprocess
+    from src.converter.c1_inventory import build_inventory, CharacterConfig
+    from src.converter.c2_boundary import split_boundary, BoundaryConfig
 
     text = sys.argv[1] if len(sys.argv) > 1 else (
         "Chapter 1\n\n"

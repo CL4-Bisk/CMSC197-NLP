@@ -1,6 +1,6 @@
 # Stage 0: Preprocessing (c0_preprocess)
 
-**Module:** `src/converterv2/c0_preprocess.py`  
+**Module:** `src/converter/c0_preprocess.py`  
 **Config:** `PreprocessConfig`  
 **Input:** Raw text (file, folder, or string)  
 **Output:** `PreprocessResult(chapters: list[Chapter], drop_log: list[DropLogEntry])`
@@ -172,7 +172,7 @@ _PROMO_MAX_LEN = 200
 ## API
 
 ```python
-from src.converterv2.c0_preprocess import preprocess, PreprocessConfig, PreprocessResult
+from src.converter.c0_preprocess import preprocess, PreprocessConfig, PreprocessResult
 
 # From file/folder
 result: PreprocessResult = preprocess("path/to/novel")
@@ -191,7 +191,7 @@ result = preprocess("path", cfg)
 
 ```bash
 # Unit tests
-PYTHONPATH=. pytest tests/convert_v2/test_0_preprocess.py -v
+PYTHONPATH=. pytest tests/convert/test_0_preprocess.py -v
 
 # Key test categories:
 # - Load: txt/html/epub/folder

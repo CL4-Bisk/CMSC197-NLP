@@ -11,8 +11,8 @@ from typing import Literal, Optional
 
 from rapidfuzz import fuzz
 
-from src.converterv2.config import CharacterConfig
-from src.converterv2.constants import (
+from src.converter.config import CharacterConfig
+from src.converter.constants import (
     DEFAULT_ROLE_PATTERNS,
     DEFAULT_TITLE_PREFIXES,
     TITLE_PREFIXES_WITH_PERIODS,
@@ -24,7 +24,7 @@ from src.converterv2.constants import (
     COMPOUND_CHINESE_SURNAMES,
     PRONOUNS,
 )
-from src.converterv2.models import (
+from src.converter.models import (
     Chapter,
     Paragraph,
     Mention,
@@ -1010,7 +1010,7 @@ def build_inventory(
 
 if __name__ == "__main__":
     import sys
-    from src.converterv2.preprocess import preprocess
+    from src.converter.preprocess import preprocess
 
     result = preprocess(sys.argv[1])
     cfg = CharacterConfig(ner_model="spacy_sm")

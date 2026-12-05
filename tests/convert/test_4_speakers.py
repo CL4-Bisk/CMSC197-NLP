@@ -1,13 +1,13 @@
 """Tests for Pipeline 1 v2, Stage 4: Speaker Attribution (Corpus D)."""
 import pytest
 
-from src.converterv2.c0_preprocess import preprocess
-from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-from src.converterv2.c2_boundary import split_boundary, BoundaryConfig
-from src.converterv2.c3_cues import annotate_cues, CuesConfig
-from src.converterv2.c4_speakers import assign_speakers, cues_to_attributed, SpeakerConfig
-from src.converterv2.models import AttributedLine, Character, CharacterInventory
-from src.converterv2.config import load_config
+from src.converter.c0_preprocess import preprocess
+from src.converter.c1_inventory import build_inventory, CharacterConfig
+from src.converter.c2_boundary import split_boundary, BoundaryConfig
+from src.converter.c3_cues import annotate_cues, CuesConfig
+from src.converter.c4_speakers import assign_speakers, cues_to_attributed, SpeakerConfig
+from src.converter.models import AttributedLine, Character, CharacterInventory
+from src.converter.config import load_config
 
 
 # --------------------------------------------------------------------------- #
@@ -266,7 +266,7 @@ def test_strategy_context_fallback():
         '"Hello there."'
     )
     # Use a custom speaker config with larger window for this test
-    from src.converterv2.c4_speakers import SpeakerConfig
+    from src.converter.c4_speakers import SpeakerConfig
     custom_speaker = SpeakerConfig(attribution_window=5)
     attributed, inv = run_full_pipeline(text, speaker_cfg=custom_speaker)
     dialogue = [a for a in attributed if a.speaker_id]

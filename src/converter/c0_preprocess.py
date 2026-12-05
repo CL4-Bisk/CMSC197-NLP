@@ -14,13 +14,13 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import unquote
 
-from src.converterv2.config import PreprocessConfig
-from src.converterv2.constants import (
+from src.converter.config import PreprocessConfig
+from src.converter.constants import (
     DOC_BOUNDARY as _DOC_BOUNDARY,
     SCENE_BREAK_PATTERNS,
     CHAPTER_HEADING_PATTERNS,
 )
-from src.converterv2.models import Chapter, Paragraph, DropLogEntry, PreprocessResult
+from src.converter.models import Chapter, Paragraph, DropLogEntry, PreprocessResult
 
 
 # --------------------------------------------------------------------------- #

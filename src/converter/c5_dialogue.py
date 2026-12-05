@@ -16,8 +16,8 @@ from collections import defaultdict
 from dataclasses import replace
 from typing import Optional
 
-from src.converterv2.config import DialogueConfig
-from src.converterv2.models import (
+from src.converter.config import DialogueConfig
+from src.converter.models import (
     AttributedLine,
     DialogueLine,
     RawLine,
@@ -380,12 +380,12 @@ def attributed_to_dialogue(
 
 if __name__ == "__main__":
     import sys
-    from src.converterv2.c0_preprocess import preprocess
-    from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-    from src.converterv2.c2_boundary import split_boundary, BoundaryConfig
-    from src.converterv2.c3_cues import annotate_cues, CuesConfig
-    from src.converterv2.c4_speakers import cues_to_attributed, SpeakerConfig
-    from src.converterv2.config import load_config
+    from src.converter.c0_preprocess import preprocess
+    from src.converter.c1_inventory import build_inventory, CharacterConfig
+    from src.converter.c2_boundary import split_boundary, BoundaryConfig
+    from src.converter.c3_cues import annotate_cues, CuesConfig
+    from src.converter.c4_speakers import cues_to_attributed, SpeakerConfig
+    from src.converter.config import load_config
 
     text = sys.argv[1] if len(sys.argv) > 1 else (
         "Chapter 1\n\n"

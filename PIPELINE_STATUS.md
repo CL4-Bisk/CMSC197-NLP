@@ -12,8 +12,8 @@
 
 In: raw chapters (txt, html, epub).
 Does: cleaning, chapter split, scene-break flags, and a drop log for removed paragraphs.
-- ✅ Fixed promo regex (word-boundary + CTA verb gate + length gate ≤200 chars) — [`c0_preprocess.py:37-50`](src/converterv2/c0_preprocess.py#L37-L50)
-- ✅ Fixed `...` / `…` scene-break rule: **NOT** a scene break (treated as paragraph separator) — [`c0_preprocess.py:230-242`](src/converterv2/c0_preprocess.py#L230-L242)
+- ✅ Fixed promo regex (word-boundary + CTA verb gate + length gate ≤200 chars) — [`c0_preprocess.py:37-50`](src/converter/c0_preprocess.py#L37-L50)
+- ✅ Fixed `...` / `…` scene-break rule: **NOT** a scene break (treated as paragraph separator) — [`c0_preprocess.py:230-242`](src/converter/c0_preprocess.py#L230-L242)
 - ✅ Invisible chars, NBSP, markdown bold/bullets stripped; `*italic*` preserved
 - ✅ Doc boundary (`\f\f`) between EPUB spine items / folder files
 - ✅ Drop log entries: `noise_pattern`, `promo`, `inline_note`, `empty`, `scene_break`, `doc_boundary`
@@ -31,15 +31,15 @@ In: Corpus A.
 Does:
 - ✅ Run NER for names (spaCy `en_core_web_trf`/`sm`; PERSON/PER only)
 - ⚠️ Optionally run coref (fastcoref/lingmess) — implemented but optional via config
-- ✅ Merge aliases after stripping titles (including `Dr.`/`Mr.`/`Prof.` etc.) — [`constants.py:116-142`](src/converterv2/constants.py#L116-L142)
+- ✅ Merge aliases after stripping titles (including `Dr.`/`Mr.`/`Prof.` etc.) — [`constants.py:116-142`](src/converter/constants.py#L116-L142)
 - ✅ **No surname-only or first-token merging** for Chinese names (convention-aware)
 - ✅ Add role characters ("the elder", "a guard") via regex patterns
 - ✅ Add narrator/first-person entry via consistency scoring
 - ✅ Keep pronouns out of aliases (pronoun mentions stored separately with `resolved_to`)
-- ✅ Name convention detection: Western (Given Surname) vs Chinese (Surname Given) — [`c1_inventory.py:392-416`](src/converterv2/c1_inventory.py#L392-L416)
-- ✅ Two-pass alias clustering: affix decomposition → convention-aware fuzzy — [`c1_inventory.py:531-647`](src/converterv2/c1_inventory.py#L531-L647)
-- ✅ Post-clustering surname-only merge (Western only) — [`c1_inventory.py:665-746`](src/converterv2/c1_inventory.py#L665-L746)
-- ✅ Non-person filter (organizations, locations, known false positives) — [`c1_inventory.py:749-803`](src/converterv2/c1_inventory.py#L749-L803)
+- ✅ Name convention detection: Western (Given Surname) vs Chinese (Surname Given) — [`c1_inventory.py:392-416`](src/converter/c1_inventory.py#L392-L416)
+- ✅ Two-pass alias clustering: affix decomposition → convention-aware fuzzy — [`c1_inventory.py:531-647`](src/converter/c1_inventory.py#L531-L647)
+- ✅ Post-clustering surname-only merge (Western only) — [`c1_inventory.py:665-746`](src/converter/c1_inventory.py#L665-L746)
+- ✅ Non-person filter (organizations, locations, known false positives) — [`c1_inventory.py:749-803`](src/converter/c1_inventory.py#L749-L803)
 
 Modules: `c1_inventory.py`; spaCy, rapidfuzz, fastcoref (optional).
 Out: character registry (id, name, aliases, kind: `named` | `role` | `narrator`) plus mention spans as offsets in Corpus A.
@@ -102,15 +102,15 @@ Out: speaker_id or `UNKNOWN`, speaker_conf, speaker_method (`tag` | `coref` | `n
 
 In: C lines.
 D1 (rule-based):
-- ✅ Classify each line as narration, spoken or thought (heuristic + speaker presence) — [`c5_dialogue.py:58-78`](src/converterv2/c5_dialogue.py#L58-L78)
-- ✅ Strip attribution tags and merge split quotes (group_id + adjacent same-speaker) — [`c5_dialogue.py:139-224`](src/converterv2/c5_dialogue.py#L139-L224)
+- ✅ Classify each line as narration, spoken or thought (heuristic + speaker presence) — [`c5_dialogue.py:58-78`](src/converter/c5_dialogue.py#L58-L78)
+- ✅ Strip attribution tags and merge split quotes (group_id + adjacent same-speaker) — [`c5_dialogue.py:139-224`](src/converter/c5_dialogue.py#L139-L224)
 - ✅ Keep the removed tag in `stripped_tag`
-- ✅ Hybrid italic rule: word_count ≥ thought_min_words (default 3) OR ends with thought punctuation (., !, ?, …, —, –) → thought; else narration — [`c5_dialogue.py:42-56`](src/converterv2/c5_dialogue.py#L42-L56)
-- ✅ Scene-break-aware merging (Pass 1 splits on scene breaks, Pass 2 checks for scene breaks between attributed lines) — [`c5_dialogue.py:80-96, 240-248`](src/converterv2/c5_dialogue.py#L80-L96)
+- ✅ Hybrid italic rule: word_count ≥ thought_min_words (default 3) OR ends with thought punctuation (., !, ?, …, —, –) → thought; else narration — [`c5_dialogue.py:42-56`](src/converter/c5_dialogue.py#L42-L56)
+- ✅ Scene-break-aware merging (Pass 1 splits on scene breaks, Pass 2 checks for scene breaks between attributed lines) — [`c5_dialogue.py:80-96, 240-248`](src/converter/c5_dialogue.py#L80-L96)
 D2 (LLM - stubbed):
-- ✅ Stub implementation with `llm_fallback` config (returns unchanged, `rewritten=False`) — [`c5_dialogue.py:311-334`](src/converterv2/c5_dialogue.py#L311-L334)
+- ✅ Stub implementation with `llm_fallback` config (returns unchanged, `rewritten=False`) — [`c5_dialogue.py:311-334`](src/converter/c5_dialogue.py#L311-L334)
 
-Modules: `c5_dialogue.py`; `DialogueConfig` in `config.py` — [`config.py:80-91`](src/converterv2/config.py#L80-L91)
+Modules: `c5_dialogue.py`; `DialogueConfig` in `config.py` — [`config.py:80-91`](src/converter/config.py#L80-L91)
 Out: kind (narration | spoken | thought), is_thought, normalized text (raw_text), stripped_tag, rewritten.
 
 ---
@@ -170,27 +170,27 @@ All stages configurable via YAML. Loaded by `config.py` into typed `PipelineConf
 ---
 
 ## Testing
-**Location:** `tests/convert_v2/` ✅
+**Location:** `tests/convert/` ✅
 - `test_0_preprocess.py` — 46 tests
 - `test_1_inventory.py` — 28 tests (16 `@slow` requiring spaCy)
 - `test_2_boundary.py` — 32 tests
 - `test_3_cues.py` — 22 tests
 - `test_4_speakers.py` — 32 tests
 
-Run: `pytest tests/convert_v2/ -v` (add `-m slow` for integration tests)
+Run: `pytest tests/convert/ -v` (add `-m slow` for integration tests)
 
 ---
 
 ## CLI Entry
-**File:** `main_v2.py` ✅
+**File:** `main.py` ✅
 
 ```bash
-python main_v2.py path/to/novel.txt --stage 0   # Stage 0 only
-python main_v2.py path/to/novel.txt --stage 1   # Stages 0–1
-python main_v2.py path/to/novel.txt --stage 2   # Stages 0–2
-python main_v2.py path/to/novel.txt --stage 3   # Stages 0–3
-python main_v2.py path/to/novel.txt --stage 4   # Stages 0–4
-python main_v2.py path/to/novel.txt --stage 5   # Stages 0–5 (max validated)
+python main.py path/to/novel.txt --stage 0   # Stage 0 only
+python main.py path/to/novel.txt --stage 1   # Stages 0–1
+python main.py path/to/novel.txt --stage 2   # Stages 0–2
+python main.py path/to/novel.txt --stage 3   # Stages 0–3
+python main.py path/to/novel.txt --stage 4   # Stages 0–4
+python main.py path/to/novel.txt --stage 5   # Stages 0–5 (max validated)
 ```
 
 ---
@@ -279,32 +279,32 @@ python main_v2.py path/to/novel.txt --stage 5   # Stages 0–5 (max validated)
 ## Files Created/Modified
 
 ### Source Code
-- `src/converterv2/config.py` — All stage configs (frozen dataclasses)
-- `src/converterv2/constants.py` — Shared constants (verbs, prefixes, quote pairs, etc.)
-- `src/converterv2/models.py` — Corpus A/B/C/D/E data classes
-- `src/converterv2/c0_preprocess.py` — Stage 0
-- `src/converterv2/c0b_clean_names.py` — Stage 0.5 (created, not used in pipeline)
-- `src/converterv2/c1_inventory.py` — Stage 1
-- `src/converterv2/c2_boundary.py` — Stage 2 (renamed from c2_beats)
-- `src/converterv2/c3_cues.py` — Stage 3
-- `src/converterv2/c4_speakers.py` — Stage 4 (renamed from c4_attribution)
-- `src/converterv2/c5_dialogue.py` — Stage 5
+- `src/converter/config.py` — All stage configs (frozen dataclasses)
+- `src/converter/constants.py` — Shared constants (verbs, prefixes, quote pairs, etc.)
+- `src/converter/models.py` — Corpus A/B/C/D/E data classes
+- `src/converter/c0_preprocess.py` — Stage 0
+- `src/converter/c0b_clean_names.py` — Stage 0.5 (created, not used in pipeline)
+- `src/converter/c1_inventory.py` — Stage 1
+- `src/converter/c2_boundary.py` — Stage 2 (renamed from c2_beats)
+- `src/converter/c3_cues.py` — Stage 3
+- `src/converter/c4_speakers.py` — Stage 4 (renamed from c4_attribution)
+- `src/converter/c5_dialogue.py` — Stage 5
 
 ### Tests
-- `tests/convert_v2/test_0_preprocess.py` — 46 tests
-- `tests/convert_v2/test_1_inventory.py` — 28 tests (16 `@slow` requiring spaCy)
-- `tests/convert_v2/test_2_boundary.py` — 32 tests
-- `tests/convert_v2/test_3_cues.py` — 22 tests
-- `tests/convert_v2/test_4_speakers.py` — 32 tests
-- `tests/convert_v2/test_5_dialogue.py` — 27 tests
+- `tests/convert/test_0_preprocess.py` — 46 tests
+- `tests/convert/test_1_inventory.py` — 28 tests (16 `@slow` requiring spaCy)
+- `tests/convert/test_2_boundary.py` — 32 tests
+- `tests/convert/test_3_cues.py` — 22 tests
+- `tests/convert/test_4_speakers.py` — 32 tests
+- `tests/convert/test_5_dialogue.py` — 27 tests
 
 ### Documentation
 - `PIPELINE_STATUS.md` — Implementation tracker (this file)
-- `docs_v2/PIPELINE_OVERVIEW.md` — Compact technical reference
-- `docs_v2/STAGE_0_PREPROCESS.md` — Stage 0 details
-- `docs_v2/STAGE_1_INVENTORY.md` — Stage 1 details
-- `docs_v2/STAGE_2_BOUNDARY.md` — Stage 2 details
-- `docs_v2/STAGE_3_CUES.md` — Stage 3 details
-- `docs_v2/STAGE_4_SPEAKERS.md` — Stage 4 details
-- `docs_v2/STAGE_5_DIALOGUE.md` — Stage 5 details
-- `README_V2.md` — User-facing documentation
+- `docs/PIPELINE_OVERVIEW.md` — Compact technical reference
+- `docs/STAGE_0_PREPROCESS.md` — Stage 0 details
+- `docs/STAGE_1_INVENTORY.md` — Stage 1 details
+- `docs/STAGE_2_BOUNDARY.md` — Stage 2 details
+- `docs/STAGE_3_CUES.md` — Stage 3 details
+- `docs/STAGE_4_SPEAKERS.md` — Stage 4 details
+- `docs/STAGE_5_DIALOGUE.md` — Stage 5 details
+- `README.md` — User-facing documentation

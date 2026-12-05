@@ -1,9 +1,9 @@
 """Tests for Pipeline 1 v2, Stage 2: Line Splitting / Boundary Detection (Corpus B)."""
 import pytest
 
-from src.converterv2.c0_preprocess import preprocess, PreprocessConfig
-from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-from src.converterv2.c2_boundary import (
+from src.converter.c0_preprocess import preprocess, PreprocessConfig
+from src.converter.c1_inventory import build_inventory, CharacterConfig
+from src.converter.c2_boundary import (
     split_boundary,
     BoundaryConfig,
     _find_quote_spans,
@@ -12,8 +12,8 @@ from src.converterv2.c2_boundary import (
     _is_legitimate_short_dialogue,
     QuoteSpan,
 )
-from src.converterv2.models import RawLine
-from src.converterv2.constants import build_verb_config
+from src.converter.models import RawLine
+from src.converter.constants import build_verb_config
 
 
 def run_beats(text: str, cfg: BoundaryConfig | None = None) -> list[RawLine]:

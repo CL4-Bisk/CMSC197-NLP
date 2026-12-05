@@ -1,6 +1,6 @@
 # Stage 3: Cue Annotation (c3_cues)
 
-**Module:** `src/converterv2/c3_cues.py`  
+**Module:** `src/converter/c3_cues.py`  
 **Config:** `CuesConfig`  
 **Input:** `list[RawLine]` (Corpus B) + `CharacterInventory`  
 **Output:** `list[CuedLine]` (Corpus C)
@@ -82,7 +82,7 @@ Resolve overlapping matches (keep highest score)
 
 ### 2.1 Rule-Based (`_detect_setting_rules`)
 
-**Keyword Dictionary** (`SETTING_KEYWORDS` — defined in `src/converterv2/constants.py`):
+**Keyword Dictionary** (`SETTING_KEYWORDS` — defined in `src/converter/constants.py`):
 
 The setting keyword dictionary is maintained in `constants.py` as the single source of truth. It maps 37 setting names to their associated keywords:
 
@@ -131,7 +131,7 @@ if raw_line.scene_break_before:
 
 ## 3. Time Cue Detection (`_detect_time_rules`)
 
-**Phrase Dictionary** (`TIME_PHRASES` — defined in `src/converterv2/constants.py`):
+**Phrase Dictionary** (`TIME_PHRASES` — defined in `src/converter/constants.py`):
 
 The time phrase dictionary is maintained in `constants.py` as the single source of truth. It maps 5 `TimeOfDay` enum values to their associated phrases:
 
@@ -270,11 +270,11 @@ class CuedLine:
 ## API
 
 ```python
-from src.converterv2.c0_preprocess import preprocess
-from src.converterv2.c1_inventory import build_inventory, CharacterConfig
-from src.converterv2.c2_boundary import split_boundary
-from src.converterv2.c3_cues import annotate_cues, CuesConfig
-from src.converterv2.config import load_config
+from src.converter.c0_preprocess import preprocess
+from src.converter.c1_inventory import build_inventory, CharacterConfig
+from src.converter.c2_boundary import split_boundary
+from src.converter.c3_cues import annotate_cues, CuesConfig
+from src.converter.config import load_config
 
 # Full pipeline
 prep = preprocess("novel.txt")
@@ -284,7 +284,7 @@ cfg = load_config("configs/pipeline1.yaml")
 cues = annotate_cues(beats, inv, cfg.cues)
 
 # Convenience: run Stage 0 + 1 + 2 + 3 in one call
-from src.converterv2.c3_cues import preprocess_to_cues
+from src.converter.c3_cues import preprocess_to_cues
 cues, inventory = preprocess_to_cues("novel.txt")
 
 # Access
@@ -338,10 +338,10 @@ Line 8: "The forest at night was dangerous."
 
 ```bash
 # Unit tests
-PYTHONPATH=. pytest tests/convert_v2/test_3_cues.py -v
+PYTHONPATH=. pytest tests/convert/test_3_cues.py -v
 
 # All v2 tests
-PYTHONPATH=. pytest tests/convert_v2/ -v
+PYTHONPATH=. pytest tests/convert/ -v
 ```
 
 **Key test categories:**

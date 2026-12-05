@@ -10,14 +10,14 @@ import re
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
-from src.converterv2.config import BoundaryConfig
-from src.converterv2.constants import (
+from src.converter.config import BoundaryConfig
+from src.converter.constants import (
     AttributionVerbConfig,
     build_verb_config,
     make_attribution_regex,
     is_attribution_context,
 )
-from src.converterv2.models import Chapter, Paragraph, PreprocessResult, RawLine
+from src.converter.models import Chapter, Paragraph, PreprocessResult, RawLine
 
 # --------------------------------------------------------------------------- #
 # Internal data structures
@@ -1202,8 +1202,8 @@ def preprocess_to_boundary(
     config: BoundaryConfig | None = None,
 ) -> tuple[PreprocessResult, list[RawLine]]:
     """Run Stage 0 + Stage 1 + Stage 2."""
-    from src.converterv2.c0_preprocess import preprocess
-    from src.converterv2.c1_inventory import build_inventory, CharacterConfig
+    from src.converter.c0_preprocess import preprocess
+    from src.converter.c1_inventory import build_inventory, CharacterConfig
 
     prep_result = preprocess(source, config.preprocess if config else None, is_text=True)
     inventory = build_inventory(prep_result, config.characters if config else CharacterConfig())
@@ -1213,7 +1213,7 @@ def preprocess_to_boundary(
 
 if __name__ == "__main__":
     import sys
-    from src.converterv2.c0_preprocess import preprocess
+    from src.converter.c0_preprocess import preprocess
 
     text = sys.argv[1] if len(sys.argv) > 1 else (
         'Chapter 1\n\n'

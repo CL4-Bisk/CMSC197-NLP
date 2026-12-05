@@ -2,9 +2,9 @@
 import zipfile
 import pytest
 
-from src.converterv2.config import PreprocessConfig
-from src.converterv2.models import Chapter, Paragraph, DropLogEntry, PreprocessResult
-from src.converterv2.c0_preprocess import (
+from src.converter.config import PreprocessConfig
+from src.converter.models import Chapter, Paragraph, DropLogEntry, PreprocessResult
+from src.converter.c0_preprocess import (
     book_files,
     load_book,
     load_raw,
@@ -385,7 +385,7 @@ def test_promo_regex_catches_discord_invite():
 
 def test_title_prefixes_include_periods():
     """Dr., Mr., Mrs., Ms., Prof. should be in title prefixes."""
-    from src.converterv2.config import TITLE_PREFIXES_WITH_PERIODS
+    from src.converter.config import TITLE_PREFIXES_WITH_PERIODS
     assert "dr." in TITLE_PREFIXES_WITH_PERIODS
     assert "mr." in TITLE_PREFIXES_WITH_PERIODS
     assert "mrs." in TITLE_PREFIXES_WITH_PERIODS

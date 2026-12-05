@@ -13,22 +13,6 @@ from enum import Enum
 # Enums
 # --------------------------------------------------------------------------- #
 
-class SourceType(str, Enum):
-    WEB_NOVEL = "web_novel"
-    VISUAL_NOVEL = "visual_novel"
-
-
-class PipelineType(str, Enum):
-    PIPELINE_1 = "converter"
-    PIPELINE_2 = "extractor"
-
-
-class LineType(str, Enum):
-    NARRATION = "narration"
-    DIALOGUE = "dialogue"
-    MONOLOGUE = "monologue"
-
-
 class TimeOfDay(str, Enum):
     MORNING = "morning"
     DAY = "day"
@@ -178,23 +162,3 @@ class DialogueLine:
 # --------------------------------------------------------------------------- #
 
 DEFAULT_DIALOGUE_BOX_LIMIT = 280
-
-
-# --------------------------------------------------------------------------- #
-# Export Helpers (Stage 8)
-# --------------------------------------------------------------------------- #
-
-def validate_dialogue_box_limits(
-    lines: list[DialogueLine],
-    max_chars: int = DEFAULT_DIALOGUE_BOX_LIMIT,
-) -> list[tuple[DialogueLine, str]]:
-    """Check all lines for dialogue box limit violations."""
-    violations = []
-    for line in lines:
-        if line.kind != "narration" and len(line.attributed_line.cued_line.raw_line.text) > max_chars:
-            violations.append((
-                line,
-                f"Line exceeds dialogue box limit: "
-                f"{len(line.attributed_line.cued_line.raw_line.text)} chars > {max_chars}"
-            ))
-    return violations
