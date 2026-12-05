@@ -9,6 +9,8 @@ import re
 from dataclasses import dataclass
 from typing import Iterable
 
+from src.converterv2.models import TimeOfDay
+
 
 # --------------------------------------------------------------------------- #
 # Attribution Verbs
@@ -211,23 +213,91 @@ CHAPTER_HEADING_PATTERNS: tuple[str, ...] = (
 
 
 # --------------------------------------------------------------------------- #
-# Default Setting Prototypes (Stage 3)
+# Setting Keyword Dictionary (Stage 3)
+# --------------------------------------------------------------------------- #
+# Single source of truth for setting detection keywords.
+# Maps setting name -> list of keywords that indicate that setting.
+
+SETTING_KEYWORDS: dict[str, list[str]] = {
+    # Cultivation settings
+    "sect courtyard": ["sect", "courtyard", "plaza", "training ground", "disciplinary hall", "main hall"],
+    "training ground": ["training ground", "practice field", "sparring", "martial arena"],
+    "alchemy lab": ["alchemy", "pill", "cauldron", "furnace", "elixir", "herb", "pill hall", "pill room"],
+    "spirit beast forest": ["forest", "beast", "spirit beast", "woods", "trees", "ancient forest"],
+    "ancient ruins": ["ruins", "ancient", "relic", "remains", "crumbling"],
+    "secret realm": ["secret realm", "hidden realm", "pocket dimension", "trial ground"],
+    "cultivation cave": ["cave", "cavern", "grotto", "cultivation chamber", "meditation cave"],
+    "meditation chamber": ["meditation", "chamber", "quiet room", "seclusion"],
+    "auction house": ["auction", "auction house", "bidding", "treasure pavilion"],
+    "scripture pavilion": ["scripture", "pavilion", "library", "archive", "scroll", "technique"],
+    "grand hall": ["grand hall", "main hall", "throne room", "great hall"],
+    "throne room": ["throne", "dais", "imperial court", "audience hall"],
+    "imperial palace": ["imperial", "palace", "forbidden city", "emperor"],
+    # General settings
+    "forest at night": ["forest at night", "dark woods", "moonlit forest", "night forest", "nighttime forest"],
+    "forest day": ["forest day", "sunlit forest", "daytime woods", "day forest"],
+    "mountain path": ["mountain", "path", "trail", "peak", "cliff", "summit"],
+    "city street": ["city", "street", "market street", "avenue", "boulevard"],
+    "restaurant": ["restaurant", "tea house", "teahouse", "wine shop", "inn"],
+    "inn bedroom": ["inn", "bedroom", "room", "lodging", "guest room"],
+    "tavern": ["tavern", "pub", "bar", "alehouse"],
+    "market": ["market", "bazaar", "stalls", "merchant"],
+    "battlefield": ["battlefield", "battle", "war", "frontline", "combat"],
+    "cave": ["cave", "cavern", "underground", "tunnel"],
+    "river": ["river", "stream", "creek", "water"],
+    "lake": ["lake", "pond", "pool", "water"],
+    "cliff": ["cliff", "precipice", "edge", "overlook"],
+    "valley": ["valley", "ravine", "canyon", "gorge"],
+    "desert": ["desert", "sand", "dunes", "wasteland"],
+    "snowfield": ["snow", "ice", "frozen", "glacier", "tundra"],
+    # Indoor
+    "bedroom": ["bedroom", "bedchamber", "sleeping"],
+    "study": ["study", "office", "workspace"],
+    "meeting room": ["meeting", "conference", "council"],
+    "dining hall": ["dining", "mess hall", "cafeteria", "feast"],
+    "library": ["library", "archive", "books", "scrolls"],
+    "laboratory": ["lab", "laboratory", "workshop", "forge"],
+    "prison cell": ["prison", "cell", "dungeon", "jail"],
+    "dungeon": ["dungeon", "cellar", "basement", "underground"],
+}
+
+# Reverse index: keyword -> setting (built at module load)
+_KEYWORD_TO_SETTING: dict[str, str] = {}
+for _setting, _keywords in SETTING_KEYWORDS.items():
+    for _kw in _keywords:
+        _KEYWORD_TO_SETTING[_kw.lower()] = _setting
+
+# Default setting prototypes - derived from SETTING_KEYWORDS keys
+DEFAULT_SETTING_PROTOTYPES: tuple[str, ...] = tuple(SETTING_KEYWORDS.keys())
+
+# --------------------------------------------------------------------------- #
+# Time of Day Phrases (Stage 3)
 # --------------------------------------------------------------------------- #
 
-DEFAULT_SETTING_PROTOTYPES: tuple[str, ...] = (
-    # Cultivation settings
-    "sect courtyard", "training ground", "alchemy lab", "spirit beast forest",
-    "ancient ruins", "secret realm", "cultivation cave", "meditation chamber",
-    "auction house", "pill hall", "scripture pavilion", "disciplinary hall",
-    "grand hall", "throne room", "palace garden", "imperial palace",
-    # General settings
-    "forest at night", "forest day", "mountain path", "city street",
-    "restaurant", "inn bedroom", "tavern", "market", "battlefield",
-    "cave", "river", "lake", "cliff", "valley", "desert", "snowfield",
-    # Indoor
-    "bedroom", "study", "meeting room", "dining hall", "library",
-    "laboratory", "workshop", "prison cell", "dungeon",
-)
+TIME_PHRASES: dict[TimeOfDay, list[str]] = {
+    TimeOfDay.MORNING: [
+        "dawn", "sunrise", "early morning", "morning light", "first light",
+        "break of day", "crack of dawn", "dewy morning", "morning mist",
+        "mid-morning", "late morning",
+    ],
+    TimeOfDay.DAY: [
+        "midday", "noon", "daytime", "broad daylight", "high sun",
+        "sun high",
+    ],
+    TimeOfDay.AFTERNOON: [
+        "afternoon", "late afternoon", "mid-afternoon", "waning afternoon",
+        "early evening", "afternoon sun",
+    ],
+    TimeOfDay.SUNSET: [
+        "sunset", "dusk", "twilight", "evening", "sun set", "golden hour",
+        "fading light", "dim light", "nightfall approaches", "vesper",
+    ],
+    TimeOfDay.NIGHT: [
+        "night", "midnight", "darkness", "pitch black", "moonlight",
+        "starlight", "dead of night", "late night", "deep night",
+        "witching hour", "small hours",
+    ],
+}
 
 # --------------------------------------------------------------------------- #
 # Document Boundary

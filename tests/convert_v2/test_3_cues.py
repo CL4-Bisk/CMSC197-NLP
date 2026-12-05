@@ -11,9 +11,8 @@ from src.converterv2.c3_cues import (
     _detect_time_rules,
     _find_mention_candidates,
     _resolve_overlapping_matches,
-    SETTING_KEYWORDS,
-    TIME_PHRASES,
 )
+from src.converterv2.constants import SETTING_KEYWORDS, TIME_PHRASES
 from src.converterv2.models import TimeOfDay
 from src.converterv2.config import load_config
 
