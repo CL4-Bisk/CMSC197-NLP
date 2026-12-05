@@ -342,7 +342,7 @@ for line in beats:
 
 ```bash
 # Unit tests
-PYTHONPATH=. pytest tests/convert_v2/test_2_beats.py -v
+PYTHONPATH=. pytest tests/convert_v2/test_2_boundary.py -v
 
 # Key test categories:
 # - Quote detection: simple, nested, unclosed, Chinese, same-character continuation

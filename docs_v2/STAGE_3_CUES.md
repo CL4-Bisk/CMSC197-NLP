@@ -82,54 +82,19 @@ Resolve overlapping matches (keep highest score)
 
 ### 2.1 Rule-Based (`_detect_setting_rules`)
 
-**Keyword Dictionary** (`SETTING_KEYWORDS`):
-```python
-{
-    "sect courtyard": ["sect", "courtyard", "plaza", "training ground", "disciplinary hall", "main hall"],
-    "training ground": ["training ground", "practice field", "sparring", "martial arena"],
-    "alchemy lab": ["alchemy", "pill", "cauldron", "furnace", "elixir", "herb", "pill hall", "pill room"],
-    "spirit beast forest": ["forest", "beast", "spirit beast", "woods", "trees", "ancient forest"],
-    "ancient ruins": ["ruins", "ancient", "relic", "remains", "crumbling"],
-    "secret realm": ["secret realm", "hidden realm", "pocket dimension", "trial ground"],
-    "cultivation cave": ["cave", "cavern", "grotto", "cultivation chamber", "meditation cave"],
-    "meditation chamber": ["meditation", "chamber", "quiet room", "seclusion"],
-    "auction house": ["auction", "auction house", "bidding", "treasure pavilion"],
-    "scripture pavilion": ["scripture", "pavilion", "library", "archive", "scroll", "technique"],
-    "grand hall": ["grand hall", "main hall", "throne room", "great hall"],
-    "throne room": ["throne", "dais", "imperial court", "audience hall"],
-    "imperial palace": ["imperial", "palace", "forbidden city", "emperor"],
-    # General settings
-    "forest at night": ["forest at night", "dark woods", "moonlit forest", "night forest", "nighttime forest"],
-    "forest day": ["forest day", "sunlit forest", "daytime woods", "day forest"],
-    "mountain path": ["mountain", "path", "trail", "peak", "cliff", "summit"],
-    "city street": ["city", "street", "market street", "avenue", "boulevard"],
-    "restaurant": ["restaurant", "tea house", "teahouse", "wine shop", "inn"],
-    "inn bedroom": ["inn", "bedroom", "room", "lodging", "guest room"],
-    "tavern": ["tavern", "pub", "bar", "alehouse"],
-    "market": ["market", "bazaar", "stalls", "merchant"],
-    "battlefield": ["battlefield", "battle", "war", "frontline", "combat"],
-    "cave": ["cave", "cavern", "underground", "tunnel"],
-    "river": ["river", "stream", "creek", "water"],
-    "lake": ["lake", "pond", "pool", "water"],
-    "cliff": ["cliff", "precipice", "edge", "overlook"],
-    "valley": ["valley", "ravine", "canyon", "gorge"],
-    "desert": ["desert", "sand", "dunes", "wasteland"],
-    "snowfield": ["snow", "ice", "frozen", "glacier", "tundra"],
-    # Indoor
-    "bedroom": ["bedroom", "bedchamber", "sleeping"],
-    "study": ["study", "office", "workspace"],
-    "meeting room": ["meeting", "conference", "council"],
-    "dining hall": ["dining", "mess hall", "cafeteria", "feast"],
-    "library": ["library", "archive", "books", "scrolls"],
-    "laboratory": ["lab", "laboratory", "workshop", "forge"],
-    "prison cell": ["prison", "cell", "dungeon", "jail"],
-    "dungeon": ["dungeon", "cellar", "basement", "underground"],
-}
-```
+**Keyword Dictionary** (`SETTING_KEYWORDS` — defined in `src/converterv2/constants.py`):
+
+The setting keyword dictionary is maintained in `constants.py` as the single source of truth. It maps 37 setting names to their associated keywords:
+
+| Category | Settings |
+|----------|----------|
+| **Cultivation** | sect courtyard, training ground, alchemy lab, spirit beast forest, ancient ruins, secret realm, cultivation cave, meditation chamber, auction house, scripture pavilion, grand hall, throne room, imperial palace |
+| **General** | forest at night, forest day, mountain path, city street, restaurant, inn bedroom, tavern, market, battlefield, cave, river, lake, cliff, valley, desert, snowfield |
+| **Indoor** | bedroom, study, meeting room, dining hall, library, laboratory, prison cell, dungeon |
 
 **Algorithm:**
 - Lowercase line text
-- Find all matching keywords via reverse index (`_KEYWORD_TO_SETTING`)
+- Find all matching keywords via reverse index (`_KEYWORD_TO_SETTING`, also in `constants.py`)
 - Return setting with longest matching keyword (most specific)
 
 ### 2.2 Embedding Fallback (`_detect_setting_embedding`)
@@ -166,23 +131,17 @@ if raw_line.scene_break_before:
 
 ## 3. Time Cue Detection (`_detect_time_rules`)
 
-**Phrase Dictionary** (`TIME_PHRASES`):
-```python
-{
-    TimeOfDay.MORNING: ["dawn", "sunrise", "early morning", "morning light", "first light",
-                        "break of day", "crack of dawn", "dewy morning", "morning mist",
-                        "mid-morning", "late morning"],
-    TimeOfDay.DAY: ["midday", "noon", "daytime", "broad daylight", "high sun",
-                    "sun high"],
-    TimeOfDay.AFTERNOON: ["afternoon", "late afternoon", "mid-afternoon", "waning afternoon",
-                          "early evening", "afternoon sun"],
-    TimeOfDay.SUNSET: ["sunset", "dusk", "twilight", "evening", "sun set", "golden hour",
-                       "fading light", "dim light", "nightfall approaches", "vesper"],
-    TimeOfDay.NIGHT: ["night", "midnight", "darkness", "pitch black", "moonlight",
-                      "starlight", "dead of night", "late night", "deep night",
-                      "witching hour", "small hours"],
-}
-```
+**Phrase Dictionary** (`TIME_PHRASES` — defined in `src/converterv2/constants.py`):
+
+The time phrase dictionary is maintained in `constants.py` as the single source of truth. It maps 5 `TimeOfDay` enum values to their associated phrases:
+
+| TimeOfDay | Example Phrases |
+|-----------|-----------------|
+| **MORNING** | dawn, sunrise, early morning, morning light, first light, break of day, crack of dawn, dewy morning, morning mist, mid-morning, late morning |
+| **DAY** | midday, noon, daytime, broad daylight, high sun, sun high |
+| **AFTERNOON** | afternoon, late afternoon, mid-afternoon, waning afternoon, early evening, afternoon sun |
+| **SUNSET** | sunset, dusk, twilight, evening, sun set, golden hour, fading light, dim light, nightfall approaches, vesper |
+| **NIGHT** | night, midnight, darkness, pitch black, moonlight, starlight, dead of night, late night, deep night, witching hour, small hours |
 
 **Algorithm:**
 - Sort all phrases by length descending

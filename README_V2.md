@@ -402,7 +402,7 @@ pytest tests/convert_v2/test_0_preprocess.py -v
 pytest tests/convert_v2/test_1_inventory.py -v
 
 # Stage 2 tests
-pytest tests/convert_v2/test_2_beats.py -v
+pytest tests/convert_v2/test_2_boundary.py -v
 
 # Stage 3 tests
 pytest tests/convert_v2/test_3_cues.py -v
@@ -431,7 +431,7 @@ src/converterv2/
 └── tests/
     ├── test_0_preprocess.py
     ├── test_1_inventory.py
-    ├── test_2_beats.py
+    ├── test_2_boundary.py
     ├── test_3_cues.py
     └── test_4_speakers.py
 ```

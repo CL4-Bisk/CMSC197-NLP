@@ -1,0 +1,310 @@
+# Pipeline 1 — Implementation Status (Updated from Rough Draft)
+
+**Legend:** ✅ Implemented | ⚠️ Partially implemented / different | ❌ Not implemented | 🆕 Added vs. draft
+
+---
+**Validated stages:** 0 (preprocessing), 1 (character inventory), 2 (boundary detection), 3 (cue annotation), 4 (speaker attribution), 5 (dialogue normalization)
+
+---
+
+## Stage 0. Input: Corpus A
+**Module:** `c0_preprocess.py` ✅
+
+In: raw chapters (txt, html, epub).
+Does: cleaning, chapter split, scene-break flags, and a drop log for removed paragraphs.
+- ✅ Fixed promo regex (word-boundary + CTA verb gate + length gate ≤200 chars) — [`c0_preprocess.py:37-50`](src/converterv2/c0_preprocess.py#L37-L50)
+- ✅ Fixed `...` / `…` scene-break rule: **NOT** a scene break (treated as paragraph separator) — [`c0_preprocess.py:230-242`](src/converterv2/c0_preprocess.py#L230-L242)
+- ✅ Invisible chars, NBSP, markdown bold/bullets stripped; `*italic*` preserved
+- ✅ Doc boundary (`\f\f`) between EPUB spine items / folder files
+- ✅ Drop log entries: `noise_pattern`, `promo`, `inline_note`, `empty`, `scene_break`, `doc_boundary`
+
+**🆕 Stage 0.5 (added):** `c0b_clean_names.py` — punctuation/possessive/nickname cleaning for NER with offset mapping back to original text.
+
+Out: chapters → paragraphs, with `scene_break_before` and the drop log.
+
+---
+
+## Stage 1. Character Inventory
+**Module:** `c1_inventory.py` ✅
+
+In: Corpus A.
+Does:
+- ✅ Run NER for names (spaCy `en_core_web_trf`/`sm`; PERSON/PER only)
+- ⚠️ Optionally run coref (fastcoref/lingmess) — implemented but optional via config
+- ✅ Merge aliases after stripping titles (including `Dr.`/`Mr.`/`Prof.` etc.) — [`constants.py:116-142`](src/converterv2/constants.py#L116-L142)
+- ✅ **No surname-only or first-token merging** for Chinese names (convention-aware)
+- ✅ Add role characters ("the elder", "a guard") via regex patterns
+- ✅ Add narrator/first-person entry via consistency scoring
+- ✅ Keep pronouns out of aliases (pronoun mentions stored separately with `resolved_to`)
+- ✅ Name convention detection: Western (Given Surname) vs Chinese (Surname Given) — [`c1_inventory.py:392-416`](src/converterv2/c1_inventory.py#L392-L416)
+- ✅ Two-pass alias clustering: affix decomposition → convention-aware fuzzy — [`c1_inventory.py:531-647`](src/converterv2/c1_inventory.py#L531-L647)
+- ✅ Post-clustering surname-only merge (Western only) — [`c1_inventory.py:665-746`](src/converterv2/c1_inventory.py#L665-L746)
+- ✅ Non-person filter (organizations, locations, known false positives) — [`c1_inventory.py:749-803`](src/converterv2/c1_inventory.py#L749-L803)
+
+Modules: `c1_inventory.py`; spaCy, rapidfuzz, fastcoref (optional).
+Out: character registry (id, name, aliases, kind: `named` | `role` | `narrator`) plus mention spans as offsets in Corpus A.
+
+---
+
+## Stage 2. Line Splitting: Corpus B
+**Module:** `c2_boundary.py` ✅
+
+In: Corpus A and the mention spans.
+Does:
+- ✅ Split on paragraph and quote boundaries, then by sentence
+- ✅ Cap narration and speech at the box limit — **deferred to Stage 8** (not enforced here)
+- ✅ Group a quote with its attribution tag (`group_id`, `tag_of`)
+- ✅ Flag scare quotes so they aren't treated as speech (score-based, threshold=4)
+- ✅ Handle unclosed quote carryover across paragraphs (reset at scene breaks)
+- ✅ Internal attribution tags: `"Hello," he said, "world."` → both quotes share `group_id` and `tag_of`
+- ✅ Preserve `*italic*` markers; split non-quote at italic boundaries
+- ✅ Chinese/Japanese quote pairs (`「」`, `『』`) + guillemets + curly/straight
+
+Modules: `c2_boundary.py` built on `preprocess.split_paragraph`; sentence splitter (spaCy sentencizer or pySBD).
+Out: B lines with id, text, raw_span, quoted, italic, group_id, tag_of, scene_break_before, scare_quote.
+
+---
+
+## Stage 3. Cue Annotation
+**Module:** `c3_cues.py` ✅
+
+In: B lines and the registry.
+Does:
+- ✅ Link mentions to lines (context-weighted scoring: quoted=10, italic=8, narration=3, scare=-5, near_tag=+5)
+- ✅ Flag location cues per line, matched on word boundaries (built-in keyword dict + optional embedding)
+- ✅ Flag time cues per line (rule-based phrases: dawn, noon, sunset, midnight, etc.)
+- ✅ Carry last known time and place forward (inheritance), hard reset at scene breaks
+- ✅ Track explicit POV from italic/monologue lines
+
+Modules: `c3_cues.py` (replaces time/setting code from old `segmenter.py`); gazetteer from spaCy GPE/LOC/FAC entities + built-in `SETTING_KEYWORDS`.
+Out: mentions, loc_cue, time_cue, time_inherited, loc_inherited, pov_character on each line.
+
+---
+
+## Stage 4. Speaker Attribution: Corpus C (in place)
+**Module:** `c4_speakers.py` ✅
+
+In: annotated B lines.
+Does:
+- ✅ Parse tags both before and after the quote, within the paragraph (pre, post, internal, colon)
+- ✅ Pick the nearest grammatical subject from tag text (fuzzy match to registry)
+- ✅ Use coref (pronoun at dialogue start → last speaker) and alternation as fallbacks
+- ✅ Send low-confidence lines to UNKNOWN (min_confidence=0.7 default)
+- ✅ Give monologue lines a speaker too (via attribution tag or coref)
+
+Modules: `c4_speakers.py` (replaces second half of old `characters.py`); optional LLM client (stubbed, not implemented).
+Out: speaker_id or `UNKNOWN`, speaker_conf, speaker_method (`tag` | `coref` | `nearest` | `alternation` | `context` | `unknown`).
+
+---
+
+## Stage 5. Dialoguing: Corpus D
+**Module:** `c5_dialogue.py` ✅
+
+In: C lines.
+D1 (rule-based):
+- ✅ Classify each line as narration, spoken or thought (heuristic + speaker presence) — [`c5_dialogue.py:58-78`](src/converterv2/c5_dialogue.py#L58-L78)
+- ✅ Strip attribution tags and merge split quotes (group_id + adjacent same-speaker) — [`c5_dialogue.py:139-224`](src/converterv2/c5_dialogue.py#L139-L224)
+- ✅ Keep the removed tag in `stripped_tag`
+- ✅ Hybrid italic rule: word_count ≥ thought_min_words (default 3) OR ends with thought punctuation (., !, ?, …, —, –) → thought; else narration — [`c5_dialogue.py:42-56`](src/converterv2/c5_dialogue.py#L42-L56)
+- ✅ Scene-break-aware merging (Pass 1 splits on scene breaks, Pass 2 checks for scene breaks between attributed lines) — [`c5_dialogue.py:80-96, 240-248`](src/converterv2/c5_dialogue.py#L80-L96)
+D2 (LLM - stubbed):
+- ✅ Stub implementation with `llm_fallback` config (returns unchanged, `rewritten=False`) — [`c5_dialogue.py:311-334`](src/converterv2/c5_dialogue.py#L311-L334)
+
+Modules: `c5_dialogue.py`; `DialogueConfig` in `config.py` — [`config.py:80-91`](src/converterv2/config.py#L80-L91)
+Out: kind (narration | spoken | thought), is_thought, normalized text (raw_text), stripped_tag, rewritten.
+
+---
+
+## Stage 6. Emotions: Corpus E
+**Module:** `c6_emotions.py` ❌ **NOT IMPLEMENTED**
+
+In: D lines, using stripped_tag and neighbouring lines as context.
+Does:
+- ❌ Tag spoken and thought lines only; narration gets none
+- ❌ Use a context-aware model (distilroberta or go_emotions), with lexicon (NRC) only for optional trigger spans
+- ❌ Validate labels against `emotions.yaml`
+- ❌ An empty list means no information; don't emit neutral at score=1.0
+
+Modules: `c6_emotions.py` (rework); distilroberta or go_emotions, and `emotions.yaml` as single source of truth.
+Out: emotions as a list of `{label, confidence, source_label, trigger?}`.
+
+---
+
+## Stage 7. Scenarios and Events
+**Module:** `c7_segment.py` ❌ **NOT IMPLEMENTED**
+
+In: E lines.
+Does:
+- ❌ Set hard boundaries at scene breaks and changes in time or place cues
+- ❌ Add a boundary when the set of characters present changes over a window
+- ❌ Use embeddings only as a tiebreaker
+- ❌ Derive scenario name, time and background from the aggregated cues
+- ❌ Group scenarios into events by whatever rule you fix in the schema
+
+Modules: `c7_segment.py` (rework: drop the per-line setting signal, adjacent-line Jaccard and substring time matching).
+Out: scenarios (and events), each pointing at its line ids.
+
+---
+
+## Stage 8. Assemble and Export
+**Module:** `c8_export.py` + `pipeline.py` ❌ **NOT IMPLEMENTED**
+
+In: everything above.
+Does:
+- ❌ Build VNScript with global sequential IDs
+- ❌ Run the validator: unique IDs, speakers exist, labels valid, offsets valid
+- ❌ Lint the box limits (including narration)
+- ❌ Write JSON, with `.rpy` optional
+- ❌ Keep stage snapshots and the drop log
+
+Modules: `c8_export.py` and `pipeline.py` (both empty today in old `converter/`); `utils.py`; `schema.py`; `pipeline1.yaml` with a loader.
+Out: VNScript JSON, per-stage snapshots (JSONL), and a run report.
+
+---
+
+## Configuration
+**File:** `configs/pipeline1.yaml` ✅
+
+All stages configurable via YAML. Loaded by `config.py` into typed `PipelineConfig` dataclasses.
+
+---
+
+## Testing
+**Location:** `tests/convert_v2/` ✅
+- `test_0_preprocess.py` — 46 tests
+- `test_1_inventory.py` — 28 tests (16 `@slow` requiring spaCy)
+- `test_2_boundary.py` — 32 tests
+- `test_3_cues.py` — 22 tests
+- `test_4_speakers.py` — 32 tests
+
+Run: `pytest tests/convert_v2/ -v` (add `-m slow` for integration tests)
+
+---
+
+## CLI Entry
+**File:** `main_v2.py` ✅
+
+```bash
+python main_v2.py path/to/novel.txt --stage 0   # Stage 0 only
+python main_v2.py path/to/novel.txt --stage 1   # Stages 0–1
+python main_v2.py path/to/novel.txt --stage 2   # Stages 0–2
+python main_v2.py path/to/novel.txt --stage 3   # Stages 0–3
+python main_v2.py path/to/novel.txt --stage 4   # Stages 0–4
+python main_v2.py path/to/novel.txt --stage 5   # Stages 0–5 (max validated)
+```
+
+---
+
+## Summary
+
+| Stage | Status | Module |
+|-------|--------|--------|
+| 0 | ✅ Complete | `c0_preprocess.py` |
+| 0.5 | 🆕 Added | `c0b_clean_names.py` |
+| 1 | ✅ Complete | `c1_inventory.py` |
+| 2 | ✅ Complete | `c2_boundary.py` |
+| 3 | ✅ Complete | `c3_cues.py` |
+| 4 | ✅ Complete | `c4_speakers.py` |
+| 5 | ✅ Complete | `c5_dialogue.py` |
+| 6 | ❌ Missing | `c6_emotions.py` |
+| 7 | ❌ Missing | `c7_segment.py` |
+| 8 | ❌ Missing | `c8_export.py` + `pipeline.py` |
+
+**Validated pipeline: Stages 0–5.** Stages 6–8 need implementation.
+
+---
+
+## Key Technical Achievements
+
+### 1. Character Alias Merging (Fixed Emilia-tan/Emilia)
+- **Problem:** NER detected "Emilia", "Emilia-tan", "Emilia-tan's", "'s Emilia-tan's" as separate entities
+- **Solution:** Internal normalization during alias matching:
+  - `_normalize_for_matching`: strips `'s`, `’s`, nickname suffixes (`-tan`, `-kun`)
+  - `_strip_titles`: handles leading possessives (`'s Emilia-tan's` → `Emilia-tan's`)
+  - `_strip_nickname_suffixes`: handles `Emilia-tan's` → `Emilia`
+- **Canonical scoring:** prefers clean forms: `Emilia` > `Emilia-tan` > `Emilia-tan's`
+- **Result:** All 34 mentions correctly merge to canonical "Emilia"
+
+### 2. Three-Pass Character Inventory
+- **Pass 1:** spaCy NER (PERSON) + POS (PROPN) on original text
+- **Pass 2:** Affix expansion (±50 chars: titles, honorifics, JP/KR suffixes, compounds)
+- **Pass 3:** Clustering via affix decomposition → convention-aware fuzzy fallback
+- **Pass 3b:** Western surname aliases only (e.g., "Wheeler" → "Marion Wheeler" if unique)
+
+### 3. Name Convention Awareness
+- **Western (Given Surname):** "Jim Falcon" + "Jim" → merge
+- **Chinese (Surname Given):** "Lin" + "Lin Feng" → NO merge (ambiguity preserved for Stage 4)
+
+### 4. Stage 2: Quote-Aware Line Splitting
+- Quote-first splitting → sentence split within regions
+- Attribution tag detection (pre/post/internal) with false positive filters
+- `group_id` + `tag_of` linking quotes to attribution tags
+- Scare quote detection (scoring: single word, no tag, "so-called", etc.)
+- Italic boundary splitting (`*thought*`)
+- Multi-paragraph quote carryover with same-character continuation logic
+
+### 5. Stage 3: Cue Annotation
+- Mention linking via weighted registry lookup (quoted=10, italic=8, narration=3)
+- Location cues: rule-based keywords → embedding fallback (30+ settings)
+- Time cues: phrase matching (5 TimeOfDay categories)
+- POV tracking from italic/monologue lines
+- Inheritance + hard reset at scene breaks
+
+### 6. Stage 4: Speaker Attribution
+- Cascade of 5 strategies: explicit tag → coref → nearest → alternation → context
+- Confidence scoring with configurable threshold (default 0.7)
+- Full lineage preserved (AttributedLine → CuedLine → RawLine)
+- LLM fallback gated by config
+
+### 7. Stage 5: Dialogue Normalization
+- **D1 Rule-based:** Hybrid classification (italic heuristic: word_count ≥ 3 OR ends with punctuation)
+- **Two-pass quote merging:** Pass 1: group_id (scene-break-aware), Pass 2: adjacent same-speaker (raw.quoted guard)
+- **Tag stripping:** Attribution tags preserved in `stripped_tag`
+- **Scene-break awareness:** Groups split at scene breaks; Pass 2 checks original attributed indices
+- **D2 LLM stub:** Config-gated (`llm_fallback`), returns `rewritten=False`
+
+---
+
+## Data Files Tested (Stage 5)
+
+| Source | Type | Chapters | Corpus B | Corpus D | Corpus E (kinds) | Stripped Tags |
+|--------|------|----------|----------|----------|------------------|---------------|
+| Re:Zero | txt | 1 | 381 | 84 | narration:213, spoken:78 | 75 |
+| Antimemetics | HTML | 1 | 80 | 0 | narration:67, thought:13 | 0 |
+| NIS Agent | txt (3 files) | 3 | 395 | 123 | narration:210, spoken:98 | 23 |
+| Flower Bloom | HTML (folder) | 1 | 676 | 68 | narration:340, thought:36, spoken:148 | 87 |
+
+---
+
+## Files Created/Modified
+
+### Source Code
+- `src/converterv2/config.py` — All stage configs (frozen dataclasses)
+- `src/converterv2/constants.py` — Shared constants (verbs, prefixes, quote pairs, etc.)
+- `src/converterv2/models.py` — Corpus A/B/C/D/E data classes
+- `src/converterv2/c0_preprocess.py` — Stage 0
+- `src/converterv2/c0b_clean_names.py` — Stage 0.5 (created, not used in pipeline)
+- `src/converterv2/c1_inventory.py` — Stage 1
+- `src/converterv2/c2_boundary.py` — Stage 2 (renamed from c2_beats)
+- `src/converterv2/c3_cues.py` — Stage 3
+- `src/converterv2/c4_speakers.py` — Stage 4 (renamed from c4_attribution)
+- `src/converterv2/c5_dialogue.py` — Stage 5
+
+### Tests
+- `tests/convert_v2/test_0_preprocess.py` — 46 tests
+- `tests/convert_v2/test_1_inventory.py` — 28 tests (16 `@slow` requiring spaCy)
+- `tests/convert_v2/test_2_boundary.py` — 32 tests
+- `tests/convert_v2/test_3_cues.py` — 22 tests
+- `tests/convert_v2/test_4_speakers.py` — 32 tests
+- `tests/convert_v2/test_5_dialogue.py` — 27 tests
+
+### Documentation
+- `PIPELINE_STATUS.md` — Implementation tracker (this file)
+- `docs_v2/PIPELINE_OVERVIEW.md` — Compact technical reference
+- `docs_v2/STAGE_0_PREPROCESS.md` — Stage 0 details
+- `docs_v2/STAGE_1_INVENTORY.md` — Stage 1 details
+- `docs_v2/STAGE_2_BOUNDARY.md` — Stage 2 details
+- `docs_v2/STAGE_3_CUES.md` — Stage 3 details
+- `docs_v2/STAGE_4_SPEAKERS.md` — Stage 4 details
+- `docs_v2/STAGE_5_DIALOGUE.md` — Stage 5 details
+- `README_V2.md` — User-facing documentation

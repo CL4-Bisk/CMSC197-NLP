@@ -62,10 +62,14 @@ Raw Input (txt/html/epub/folder)
          │
          ▼
 ┌──────────────────────────────────────┐
-│ c5_dialoguing: Normalization         │  ← NEXT
-│ • Narration/spoken/thought classify  │
-│ • Quote merging + tag stripping      │
-│ • Reported → direct speech (LLM)     │
+│ c5_dialogue: Normalization           │  ✅ COMPLETE
+│ D1: Rule-based classification        │
+│   • narration / spoken / thought     │
+│   • Quote merging (group_id + adj)   │
+│   • Tag stripping (stripped_tag)     │
+│ D2: LLM rewriting (stub)             │
+│   • Reported → direct speech         │
+│   • Narrated → thought lines         │
 └──────────────────────────────────────┘
          │
          ▼
@@ -117,6 +121,7 @@ Raw Input (txt/html/epub/folder)
 | **c2_boundary** | `src/converterv2/c2_boundary.py` | 32 | ✅ |
 | **c3_cues** | `src/converterv2/c3_cues.py` | 25 | ✅ |
 | **c4_speakers** | `src/converterv2/c4_speakers.py` | 40+ | ✅ |
+| **c5_dialogue** | `src/converterv2/c5_dialogue.py` | 27 | ✅ |
 
 > **Note:** `c0b_clean_names` module exists (`src/converterv2/c0b_clean_names.py`) but is **not used in the pipeline**. NER runs on original text for accuracy; cleaning logic is applied internally during alias normalization only.
 
@@ -234,7 +239,6 @@ Corpus D (AttributedLine list from c4_speakers)
 
 | Stage | Purpose | Key Challenge |
 |-------|---------|---------------|
-| **c5_dialoguing** | Speech normalization | Reported→direct conversion |
 | **c6_emotions** | Emotion tagging | Transformer + NRC hybrid |
 | **c7_segmenter** | Scenario/event bounds | Cue-based hard bounds + embeddings |
 | **c8_export** | VNScript assembly | Validation + snapshots + Ren'Py |
@@ -260,7 +264,7 @@ Corpus D (AttributedLine list from c4_speakers)
 # Unit tests (fast)
 PYTHONPATH=. pytest tests/convert_v2/test_0_preprocess.py -v
 PYTHONPATH=. pytest tests/convert_v2/test_1_inventory.py -v
-PYTHONPATH=. pytest tests/convert_v2/test_2_beats.py -v
+PYTHONPATH=. pytest tests/convert_v2/test_2_boundary.py -v
 PYTHONPATH=. pytest tests/convert_v2/test_3_cues.py -v
 PYTHONPATH=. pytest tests/convert_v2/test_4_speakers.py -v
 
@@ -272,10 +276,12 @@ PYTHONPATH=. pytest tests/convert_v2/ -v -m slow
 
 ## Next Stage Input
 
-`list[AttributedLine]` (Corpus D) feeds **Stage 5 (c5_dialoguing)**:
-- `speaker_id` + `speaker_conf` → classify narration/spoken/thought
-- `speaker_method` → quality signal for downstream
-- `cued_line.raw_line.group_id` / `tag_of` → merge quotes with tags
-- `cued_line.mentions` → emotion context
+`list[DialogueLine]` (Corpus E) feeds **Stage 6 (c6_emotions)**:
+- `kind == "spoken" or "thought"` → emotion tagging
+- `stripped_tag` + neighboring lines → context for emotion model
+- `raw_text` → emotion trigger spans
+- `is_thought` → distinguishes internal vs external emotion
+- `attributed_line.speaker_id` → character-specific emotion profiles
+- `attributed_line.cued_line.loc_cue` / `time_cue` → situational context
 
-*See `docs_v2/STAGE_0_PREPROCESS.md`, `docs_v2/STAGE_1_INVENTORY.md`, `docs_v2/STAGE_2_BOUNDARY.md`, `docs_v2/STAGE_3_CUES.md`, and `docs_v2/STAGE_4_SPEAKERS.md` for detailed per-stage documentation.*
+*See `docs_v2/STAGE_0_PREPROCESS.md`, `docs_v2/STAGE_1_INVENTORY.md`, `docs_v2/STAGE_2_BOUNDARY.md`, `docs_v2/STAGE_3_CUES.md`, `docs_v2/STAGE_4_SPEAKERS.md`, and `docs_v2/STAGE_5_DIALOGUE.md` for detailed per-stage documentation.*
