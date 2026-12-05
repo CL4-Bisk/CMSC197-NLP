@@ -6,15 +6,9 @@ preprocess:
   drop_noise: true
   extra_noise_patterns: []
 
-classifier:
-  model: "rules"              # "rules" | "bart_zeroshot"
-  confidence_threshold: 0.7
-  device: "auto"
-  batch_size: 16
-
 characters:
-  ner_model: "spacy_trf"      # "spacy_trf" | "spacy_sm" | "flair" (spacy_trf is more accurate)
-  coref_model: "fastcoref"    # "fastcoref" | "lingmess"
+  ner_model: "spacy_trf"      # "spacy_trf" | "spacy_sm" | "flair" (spacy_trf is more accurate; spacy_sm is fallback if trf not installed)
+  coref_model: "fastcoref"    # "fastcoref" | "lingmess" | "none" (optional; falls back to no coref if not installed)
   fuzzy_threshold: 85
   title_prefixes:             # Customize per novel genre
     - "young master"
@@ -122,16 +116,43 @@ cues:
     track_explicit: true            # From italic/monologue lines
     track_dialogue_speaker: true    # From Stage 4 attribution
 
+dialogue:
+  classifier: "rules"               # "rules" | "bart_zeroshot"
+  confidence_threshold: 0.7
+  device: "auto"
+  batch_size: 16
+  llm_fallback: false               # D2: LLM rewriting (stubbed)
+  llm_model: "gpt-4o-mini"
+  llm_confidence_threshold: 0.7
+  merge_adjacent_same_speaker: true # Merge consecutive same-speaker quoted lines
+  thought_min_words: 3              # Minimum words to classify italic as thought
+
 emotions:
   model: "nrc"                # "nrc" | "distilroberta" | "go_emotions"
   return_spans: true
+  min_words_for_emotion: 1
+  dominant_top_k: 1
+  device: "auto"
+  batch_size: 16
 
 segmenter:
   method: "embedding"         # "texttiling" | "embedding" | "hybrid"
   window_size: 10
   threshold: 0.5
   use_weak_labels: true       # Use *** breaks from preprocess as weak supervision
+  min_segment_length: 3
+  time_detection: "rules"
+  setting_prototypes: "auto"
+  pov_tracking: true
+  min_pov_run_lines: 5
+  min_pov_run_ratio: 0.2
+  pov_persistence_window: 5
 
 exporter:
-  format: "json"              # "json" | "renpy" (renpy optional)
+  format: "json"              # "json" | "renpy" | "both"
   output_dir: "data/output"
+  dialogue_box_limit: 280
+  auto_split_long_lines: false
+  include_source_refs: true
+  include_emotions: true
+  include_stats: true

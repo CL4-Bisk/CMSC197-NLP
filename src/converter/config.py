@@ -74,6 +74,8 @@ class DialogueConfig:
     # D1: Classification method
     classifier: Literal["rules", "bart_zeroshot"] = "rules"
     confidence_threshold: float = 0.7
+    device: str = "auto"
+    batch_size: int = 16
     # D2: LLM rewriting (stubbed)
     llm_fallback: bool = False
     llm_model: str = "gpt-4o-mini"
@@ -261,6 +263,8 @@ def _build_dialogue_config(cfg: dict) -> DialogueConfig:
     return DialogueConfig(
         classifier=cfg.get("classifier", "rules"),
         confidence_threshold=cfg.get("confidence_threshold", 0.7),
+        device=cfg.get("device", "auto"),
+        batch_size=cfg.get("batch_size", 16),
         llm_fallback=cfg.get("llm_fallback", False),
         llm_model=cfg.get("llm_model", "gpt-4o-mini"),
         llm_confidence_threshold=cfg.get("llm_confidence_threshold", 0.7),

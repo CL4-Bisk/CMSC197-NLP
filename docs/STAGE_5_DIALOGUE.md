@@ -169,6 +169,8 @@ class DialogueConfig:
     # D1: Classification method
     classifier: Literal["rules", "bart_zeroshot"] = "rules"
     confidence_threshold: float = 0.7
+    device: str = "auto"
+    batch_size: int = 16
     
     # D2: LLM rewriting (stubbed)
     llm_fallback: bool = False
@@ -187,6 +189,8 @@ class DialogueConfig:
 dialogue:
   classifier: "rules"
   confidence_threshold: 0.7
+  device: "auto"
+  batch_size: 16
   llm_fallback: false
   llm_model: "gpt-4o-mini"
   llm_confidence_threshold: 0.7

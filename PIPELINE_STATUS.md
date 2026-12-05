@@ -1,6 +1,10 @@
-# Pipeline 1 — Implementation Status (Updated from Rough Draft)
+# Pipeline 1 — Implementation Status  (Internal Reference)
 
 **Legend:** ✅ Implemented | ⚠️ Partially implemented / different | ❌ Not implemented | 🆕 Added vs. draft
+
+> **Documentation:** This is the internal technical reference.  
+> External/user-facing docs: [README.md](README.md)  
+> Per-stage deep dives: `docs/STAGE_0_PREPROCESS.md` through `docs/STAGE_5_DIALOGUE.md`
 
 ---
 **Validated stages:** 0 (preprocessing), 1 (character inventory), 2 (boundary detection), 3 (cue annotation), 4 (speaker attribution), 5 (dialogue normalization)
@@ -30,7 +34,7 @@ Out: chapters → paragraphs, with `scene_break_before` and the drop log.
 In: Corpus A.
 Does:
 - ✅ Run NER for names (spaCy `en_core_web_trf`/`sm`; PERSON/PER only)
-- ⚠️ Optionally run coref (fastcoref/lingmess) — implemented but optional via config
+- ⚠️ Optionally run coref (fastcoref/lingmess) — implemented but optional via config; falls back gracefully if not installed
 - ✅ Merge aliases after stripping titles (including `Dr.`/`Mr.`/`Prof.` etc.) — [`constants.py:116-142`](src/converter/constants.py#L116-L142)
 - ✅ **No surname-only or first-token merging** for Chinese names (convention-aware)
 - ✅ Add role characters ("the elder", "a guard") via regex patterns
@@ -165,17 +169,23 @@ Out: VNScript JSON, per-stage snapshots (JSONL), and a run report.
 ## Configuration
 **File:** `configs/pipeline1.yaml` ✅
 
-All stages configurable via YAML. Loaded by `config.py` into typed `PipelineConfig` dataclasses.
+All stages configured via YAML. Loaded by `config.py` into typed `PipelineConfig` dataclasses.
+
+> **Note:** `ner_model: "spacy_trf"` and `coref_model: "fastcoref"` are set as defaults in config but are **optional dependencies** (see `requirements.txt`). The code gracefully falls back to `spacy_sm` and no-coref if these packages/models are not installed. For production use, install `en_core_web_trf` and `fastcoref`.
 
 ---
 
 ## Testing
 **Location:** `tests/convert/` ✅
-- `test_0_preprocess.py` — 46 tests
-- `test_1_inventory.py` — 28 tests (16 `@slow` requiring spaCy)
-- `test_2_boundary.py` — 32 tests
-- `test_3_cues.py` — 22 tests
-- `test_4_speakers.py` — 32 tests
+
+| Test file | Tests | Notes |
+|-----------|-------|-------|
+| `test_0_preprocess.py` | 45 | Fast, no external deps |
+| `test_1_inventory.py` | 27 | 16 `@slow` (require spaCy model) |
+| `test_2_boundary.py` | 32 | Fast |
+| `test_3_cues.py` | 25 | Fast (embedding fallback mocked) |
+| `test_4_speakers.py` | 23 | Fast |
+| `test_5_dialogue.py` | 29 | Fast |
 
 Run: `pytest tests/convert/ -v` (add `-m slow` for integration tests)
 
@@ -268,11 +278,13 @@ python main.py path/to/novel.txt --stage 5   # Stages 0–5 (max validated)
 ## Data Files Tested (Stage 5)
 
 | Source | Type | Chapters | Corpus B | Corpus D | Corpus E (kinds) | Stripped Tags |
-|--------|------|----------|----------|----------|------------------|---------------|
+|--------|------|----------|----------|----------|----------|------------------|---------------|
 | Re:Zero | txt | 1 | 381 | 84 | narration:213, spoken:78 | 75 |
 | Antimemetics | HTML | 1 | 80 | 0 | narration:67, thought:13 | 0 |
 | NIS Agent | txt (3 files) | 3 | 395 | 123 | narration:210, spoken:98 | 23 |
 | Flower Bloom | HTML (folder) | 1 | 676 | 68 | narration:340, thought:36, spoken:148 | 87 |
+
+> **Note:** `data/output/flower_bloom_stage5.json` and `data/output/flower_bloom_stage5_folder.json` are byte-identical (same input, folder vs single-file loading). `data/output/rezero-part-1.json` is stale (Stage 0-era format, 2026-11-30). Consider removing or regenerating.
 
 ---
 
@@ -291,12 +303,12 @@ python main.py path/to/novel.txt --stage 5   # Stages 0–5 (max validated)
 - `src/converter/c5_dialogue.py` — Stage 5
 
 ### Tests
-- `tests/convert/test_0_preprocess.py` — 46 tests
-- `tests/convert/test_1_inventory.py` — 28 tests (16 `@slow` requiring spaCy)
+- `tests/convert/test_0_preprocess.py` — 45 tests
+- `tests/convert/test_1_inventory.py` — 27 tests (16 `@slow` requiring spaCy)
 - `tests/convert/test_2_boundary.py` — 32 tests
-- `tests/convert/test_3_cues.py` — 22 tests
-- `tests/convert/test_4_speakers.py` — 32 tests
-- `tests/convert/test_5_dialogue.py` — 27 tests
+- `tests/convert/test_3_cues.py` — 25 tests
+- `tests/convert/test_4_speakers.py` — 23 tests
+- `tests/convert/test_5_dialogue.py` — 29 tests
 
 ### Documentation
 - `PIPELINE_STATUS.md` — Implementation tracker (this file)
