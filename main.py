@@ -27,7 +27,7 @@ from typing import Any
 import yaml
 
 from src.converter.c0_preprocess import preprocess, PreprocessResult
-from src.converter.c1_inventory import build_inventory, CharacterConfig, CharacterInventory
+from src.converter.c1_inventory import build_inventory, CharacterInventory
 from src.converter.c2_boundary import split_boundary, BoundaryConfig
 from src.converter.c3_cues import annotate_cues, CuesConfig
 from src.converter.c4_speakers import assign_speakers, SpeakerConfig
@@ -58,17 +58,7 @@ def run_stage0(config: PipelineConfig, source: str, is_text: bool = False) -> Pr
 
 def run_stage1(config: PipelineConfig, prep_result: PreprocessResult) -> CharacterInventory:
     """Run Stage 1: Character Inventory."""
-    char_config = CharacterConfig(
-        ner_model=config.characters.ner_model,
-        coref_model=config.characters.coref_model,
-        fuzzy_threshold=config.characters.fuzzy_threshold,
-        title_prefixes=config.characters.title_prefixes,
-        min_mentions_for_character=config.characters.min_mentions_for_character,
-        role_patterns=config.characters.role_patterns,
-        narrator_detection=config.characters.narrator_detection,
-        narrator_min_consistency=config.characters.narrator_min_consistency,
-    )
-    inventory = build_inventory(prep_result, char_config)
+    inventory = build_inventory(prep_result, config.characters)
 
     print(f"\nCharacters found: {len(inventory.characters)}")
     for c in inventory.characters:

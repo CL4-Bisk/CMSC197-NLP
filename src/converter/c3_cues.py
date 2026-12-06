@@ -22,6 +22,7 @@ from src.converter.models import (
     TimeOfDay,
     CharacterInventory,
 )
+from src.converter.quotes import build_quote_mask, count_first_person_outside_quotes
 
 
 # --------------------------------------------------------------------------- #
@@ -230,17 +231,28 @@ def annotate_cues(
     """Stage 3: Annotate RawLines with mentions, location, time, and POV cues."""
     config = config or CuesConfig()
 
+    # Find narrator if exists
+    narrator_id = None
+    for c in inventory.characters:
+        if c.kind == "narrator":
+            narrator_id = c.id
+            break
+
     cued_lines: list[CuedLine] = []
     current_setting: Optional[str] = None
     current_time: Optional[TimeOfDay] = None
     current_pov: Optional[str] = None
+
+    # For first-person narrator: default POV is narrator_id for unquoted lines
+    default_pov = narrator_id if narrator_id and config.pov.first_person_narrator else None
 
     for i, raw_line in enumerate(raw_lines):
         # Hard reset at scene breaks
         if raw_line.scene_break_before:
             current_setting = None
             current_time = None
-            current_pov = None
+            # For first-person narrator, POV resets to narrator (not None)
+            current_pov = default_pov
 
         # 1. Mention Linking
         candidates = _find_mention_candidates(raw_line, inventory.registry, config)
@@ -259,6 +271,26 @@ def annotate_cues(
                     is_pronoun=False,
                     resolved_to=cand.char_id,
                 ))
+
+        # First-person narrator: add "I" pronoun mentions on unquoted, non-scare lines
+        if narrator_id and not raw_line.quoted and not raw_line.scare_quote:
+            # Build quote mask to find "I" outside quotes
+            quote_mask = build_quote_mask(raw_line.text)
+            import re
+            # Match "I" and contractions on word boundaries, outside quotes
+            for match in re.finditer(r'\b(I|I\'m|I\'d|I\'ll|I\'ve)\b', raw_line.text):
+                start, end = match.span()
+                if not any(quote_mask[i] for i in range(start, min(end, len(quote_mask)))):
+                    mentions.append(Mention(
+                        text=match.group(0),
+                        chapter=raw_line.chapter,
+                        paragraph=raw_line.paragraph,
+                        line_idx=i,
+                        char_start=raw_line.char_start + start,
+                        char_end=raw_line.char_start + end,
+                        is_pronoun=True,
+                        resolved_to=narrator_id,
+                    ))
 
         # Update current POV from mentions in this line (non-italic lines establish POV)
         if mentions and not raw_line.italic:
@@ -309,10 +341,19 @@ def annotate_cues(
                 else:
                     # No explicit mention: inherit current POV
                     pov_character = current_pov
-            elif mentions:
-                # Non-italic line with mentions: could be POV (narration focus)
-                # But don't set pov_character for narration unless it's explicit
+            elif raw_line.quoted and not raw_line.scare_quote:
+                # Quoted dialogue: POV not set here (speaker attribution in Stage 4)
                 pass
+            elif not raw_line.quoted:
+                # Unquoted narration line
+                if narrator_id and config.pov.first_person_narrator:
+                    # First-person narrator: POV is narrator for all unquoted narration
+                    pov_character = narrator_id
+                    current_pov = narrator_id
+                elif mentions:
+                    # Non-italic line with mentions: could be POV (narration focus)
+                    # But don't set pov_character for narration unless it's explicit
+                    pass
 
         # Build CuedLine
         cued_lines.append(CuedLine(

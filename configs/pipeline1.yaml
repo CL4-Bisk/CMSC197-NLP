@@ -1,158 +1,142 @@
-# Pipeline 1 Configuration
-# Load in main.py and pass to each step
-
-preprocess:
-  single_newline_paragraphs: false
-  drop_noise: true
-  extra_noise_patterns: []
-
+boundary:
+  custom_attribution_verbs: []
+  max_attribution_distance: 200
+  quote_pairs:
+    '"': '"'
+    "\xAB": "\xBB"
+    "\u201C": "\u201D"
+    "\u2039": "\u203A"
+    "\u300C": "\u300D"
+    "\u300E": "\u300F"
+  scare_quote_max_tag_distance: 200
+  scare_quote_threshold: 4
+  sentence_splitter: spacy
 characters:
-  ner_model: "spacy_trf"      # "spacy_trf" | "spacy_sm" | "flair" (spacy_trf is more accurate; spacy_sm is fallback if trf not installed)
-  coref_model: "fastcoref"    # "fastcoref" | "lingmess" | "none" (optional; falls back to no coref if not installed)
+  coref_model: fastcoref
   fuzzy_threshold: 85
-  title_prefixes:             # Customize per novel genre
-    - "young master"
-    - "senior brother"
-    - "junior brother"
-    - "senior sister"
-    - "junior sister"
-    - "sect master"
-    - "patriarch"
-    - "matriarch"
-    - "daoist master"
-    - "senior"
-    - "elder"
-    - "master"
-    - "lord"
-    - "lady"
-    - "prince"
-    - "princess"
-    - "emperor"
-    - "empress"
-    - "general"
-    - "commander"
-    - "ancestor"
-    - "daoist"
-    - "venerable"
-    - "reverend"
-    - "sage"
-    - "immortal"
-    - "cultivator"
-    - "brother"
-    - "sister"
-    - "uncle"
-    - "aunt"
-    - "grandfather"
-    - "grandmother"
-    - "father"
-    - "mother"
-    - "son"
-    - "daughter"
-    - "cousin"
-    - "mr"
-    - "mrs"
-    - "ms"
-    - "dr"
-    - "prof"
-    - "sir"
-    - "madam"
   min_mentions_for_character: 2
+  narrator:
+    either_signal_sufficient: true
+    enabled: true
+    min_i_tags: 5
+    min_rate_per_100: 3.0
   narrator_detection: true
   narrator_min_consistency: 0.8
-
-boundary:
-  sentence_splitter: "spacy"        # "spacy" | "pysbd"
-  quote_pairs:                      # Quote styles to detect (safe defaults only)
-    "“": "”"       # “ ” - curly double quotes
-    '"': '"'       # " " - straight double quotes
-    "«": "»"       # « » - guillemets
-    "「": "」"      # 「 」 - Japanese corner brackets
-    "『": "』"      # 『 』 - Japanese double corner brackets
-    "‹": "›"       # ‹ › - single guillemets
-    # REMOVED (cause false positives):
-    # "[": "]"       # [ ] - captures [System], [Quest], hashtags
-    # "»": "«"       # » « - reverse guillemets, rarely used
-    # "(": ")"       # ( ) - captures parentheticals like (quietly)
-    # "{": "}"       # { } - braces
-    # "《": "》"      # 《 》 - Chinese book title marks, not dialogue
-    # "〈": "〉"      # 〈 〉 - Chinese angle brackets, not dialogue
-  custom_attribution_verbs: []      # Additional verbs beyond defaults
-  max_attribution_distance: 200     # Max chars from quote to tag
-  scare_quote_threshold: 4          # Score threshold for scare quotes
-  scare_quote_max_tag_distance: 200 # Max distance to tag for scoring
-
-speaker:
-  attribution_window: 3
-  use_alternation: true
-  min_confidence: 0.7          # Minimum confidence to assign speaker (below = unknown)
-  # LLM fallback (future)
-  llm_fallback: false
-  llm_model: "gpt-4o-mini"
-  llm_confidence_threshold: 0.7
-
+  ner_model: spacy_trf
+  title_prefixes:
+  - young master
+  - senior brother
+  - junior brother
+  - senior sister
+  - junior sister
+  - sect master
+  - patriarch
+  - matriarch
+  - daoist master
+  - senior
+  - elder
+  - master
+  - lord
+  - lady
+  - prince
+  - princess
+  - emperor
+  - empress
+  - general
+  - commander
+  - ancestor
+  - daoist
+  - venerable
+  - reverend
+  - sage
+  - immortal
+  - cultivator
+  - brother
+  - sister
+  - uncle
+  - aunt
+  - grandfather
+  - grandmother
+  - father
+  - mother
+  - son
+  - daughter
+  - cousin
+  - mr
+  - mrs
+  - ms
+  - dr
+  - prof
+  - sir
+  - madam
 cues:
   mention_linking:
-    min_match_score: 3
     context_weights:
-      quoted_dialogue: 10
       italic_thought: 8
       narration: 3
-      scare_quote: -5
       near_attribution_tag: 5
-
-  setting:
-    method: "hybrid"                # "rules" | "embedding" | "hybrid"
-    embedding_threshold: 0.65       # Cosine similarity threshold
-    keyword_dict_path: "auto"       # "auto" = built-in, or path to YAML
-    inherit: true                   # Inherit setting across lines
-    reset_on_scene_break: true      # Hard reset at scene breaks
-
-  time:
-    method: "rules"                 # "rules" | "dateparser"
-    inherit: true                   # Inherit time across lines
-    reset_on_scene_break: true      # Hard reset at scene breaks
-
+      quoted_dialogue: 10
+      scare_quote: -5
+    min_match_score: 3
   pov:
-    track_explicit: true            # From italic/monologue lines
-    track_dialogue_speaker: true    # From Stage 4 attribution
-
+    first_person_narrator: true
+    track_dialogue_speaker: true
+    track_explicit: true
+  setting:
+    embedding_threshold: 0.65
+    inherit: true
+    keyword_dict_path: auto
+    method: hybrid
+    reset_on_scene_break: true
+  time:
+    inherit: true
+    method: rules
+    reset_on_scene_break: true
 dialogue:
-  classifier: "rules"               # "rules" | "bart_zeroshot"
+  batch_size: 16
+  classifier: rules
   confidence_threshold: 0.7
-  device: "auto"
-  batch_size: 16
-  llm_fallback: false               # D2: LLM rewriting (stubbed)
-  llm_model: "gpt-4o-mini"
+  device: auto
   llm_confidence_threshold: 0.7
-  merge_adjacent_same_speaker: true # Merge consecutive same-speaker quoted lines
-  thought_min_words: 3              # Minimum words to classify italic as thought
-
+  llm_fallback: false
+  llm_model: gpt-4o-mini
+  merge_adjacent_same_speaker: true
+  thought_min_words: 3
 emotions:
-  model: "nrc"                # "nrc" | "distilroberta" | "go_emotions"
-  return_spans: true
-  min_words_for_emotion: 1
-  dominant_top_k: 1
-  device: "auto"
   batch_size: 16
-
+  device: auto
+  dominant_top_k: 1
+  min_words_for_emotion: 1
+  model: nrc
+  return_spans: true
+exporter:
+  auto_split_long_lines: false
+  dialogue_box_limit: 280
+  format: json
+  include_emotions: true
+  include_source_refs: true
+  include_stats: true
+  output_dir: data/output
+preprocess:
+  drop_noise: true
+  extra_noise_patterns: []
+  single_newline_paragraphs: false
 segmenter:
-  method: "embedding"         # "texttiling" | "embedding" | "hybrid"
-  window_size: 10
-  threshold: 0.5
-  use_weak_labels: true       # Use *** breaks from preprocess as weak supervision
-  min_segment_length: 3
-  time_detection: "rules"
-  setting_prototypes: "auto"
-  pov_tracking: true
+  method: embedding
   min_pov_run_lines: 5
   min_pov_run_ratio: 0.2
+  min_segment_length: 3
   pov_persistence_window: 5
-
-exporter:
-  format: "json"              # "json" | "renpy" | "both"
-  output_dir: "data/output"
-  dialogue_box_limit: 280
-  auto_split_long_lines: false
-  include_source_refs: true
-  include_emotions: true
-  include_stats: true
+  pov_tracking: true
+  setting_prototypes: auto
+  threshold: 0.5
+  time_detection: rules
+  use_weak_labels: true
+  window_size: 10
+speaker:
+  attribution_window: 3
+  llm_confidence_threshold: 0.7
+  llm_fallback: false
+  llm_model: gpt-4o-mini
+  min_confidence: 0.7
+  use_alternation: true

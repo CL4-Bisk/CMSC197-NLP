@@ -7,7 +7,7 @@ from src.converter.c2_boundary import split_boundary, BoundaryConfig
 from src.converter.c3_cues import annotate_cues, CuesConfig
 from src.converter.c4_speakers import assign_speakers, cues_to_attributed, SpeakerConfig
 from src.converter.models import AttributedLine, Character, CharacterInventory
-from src.converter.config import load_config
+from src.converter.config import load_config, NarratorConfig
 
 
 # --------------------------------------------------------------------------- #
@@ -416,6 +416,110 @@ def test_all_methods_covered():
     assert "coref" in methods
     # At least one fallback method
     assert any(m in methods for m in ["nearest", "alternation", "context"])
+
+
+# --------------------------------------------------------------------------- #
+# Narrator Tag Tests
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.slow
+def test_narrator_i_tag_assigned_to_narrator():
+    """'I said' / 'I muttered' / 'I snorted' tags map to narrator."""
+    text = (
+        "Chapter 1\n\n"
+        "I walked down the path. \"I will win,\" I said.\n\n"
+        "I saw the blade. \"I must take it,\" I whispered.\n\n"
+        "The elder appeared. \"I claim this,\" I declared."
+    )
+    attributed, inv = run_full_pipeline(text, char_cfg=CharacterConfig(
+        min_mentions_for_character=1,
+        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+    ))
+
+    # Check narrator exists
+    narrator_id = next((c.id for c in inv.characters if c.kind == "narrator"), None)
+    assert narrator_id is not None
+
+    # Find attributed lines with "I" tags
+    i_tag_lines = [a for a in attributed
+                   if a.speaker_id == narrator_id and a.speaker_method == "tag"]
+    assert len(i_tag_lines) >= 3, "Should attribute 'I + verb' tags to narrator"
+
+    # Confidence should be high (0.95)
+    for line in i_tag_lines:
+        assert line.speaker_conf == 0.95
+
+
+@pytest.mark.slow
+def test_narrator_i_tag_warning_when_no_narrator():
+    """'I + verb' tags warn when no narrator exists."""
+    import warnings
+    text = (
+        "Chapter 1\n\n"
+        "Lin Feng walked. \"I will win,\" I said.\n\n"
+        "He smiled. \"I am ready,\" I muttered."
+    )
+    # No narrator config - should detect 0 first-person, no narrator created
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        attributed, inv = run_full_pipeline(text, char_cfg=CharacterConfig(
+            min_mentions_for_character=1,
+            narrator=NarratorConfig(enabled=False)  # Explicitly disable
+        ))
+        # Check warning was raised
+        narrator_warnings = [x for x in w if "I + speech verb" in str(x.message)]
+        assert len(narrator_warnings) >= 1, "Should warn about I-tags without narrator"
+
+
+@pytest.mark.slow
+def test_narrator_coref_pronoun():
+    """Pronoun coref from narrator speech works."""
+    text = (
+        "Chapter 1\n\n"
+        "I walked down the path. \"I will win,\" I said.\n\n"
+        "\"I must press on,\" I continued."
+    )
+    attributed, inv = run_full_pipeline(text, char_cfg=CharacterConfig(
+        min_mentions_for_character=1,
+        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+    ))
+
+    narrator_id = next((c.id for c in inv.characters if c.kind == "narrator"), None)
+    assert narrator_id is not None
+
+    # Second dialogue line has no tag - should use coref to narrator
+    dialogue = [a for a in attributed if a.speaker_id == narrator_id]
+    coref_lines = [d for d in dialogue if d.speaker_method in ("coref", "coref_tag")]
+    assert len(coref_lines) >= 1, "Should use coref for narrator's subsequent speech"
+
+
+@pytest.mark.slow
+def test_narrator_alternation():
+    """Alternation works with narrator as one of two speakers."""
+    text = (
+        "Chapter 1\n\n"
+        "I walked down the path. \"I will win,\" I said.\n\n"
+        "The elder appeared. \"Good,\" he replied.\n\n"
+        "\"I will not fail,\" I said.\n\n"
+        "\"Then go,\" the elder answered."
+    )
+    attributed, inv = run_full_pipeline(text, char_cfg=CharacterConfig(
+        min_mentions_for_character=1,
+        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+    ))
+
+    narrator_id = next((c.id for c in inv.characters if c.kind == "narrator"), None)
+    elder_id = next((c.id for c in inv.characters if c.canonical_name == "The Elder"), None)
+    assert narrator_id is not None
+    assert elder_id is not None
+
+    dialogue = [a for a in attributed if a.speaker_id in (narrator_id, elder_id)]
+    # Should alternate: narrator -> elder -> narrator -> elder
+    speaker_ids = [d.speaker_id for d in dialogue]
+    assert speaker_ids[0] == narrator_id
+    assert speaker_ids[1] == elder_id
+    assert speaker_ids[2] == narrator_id
+    assert speaker_ids[3] == elder_id
 
 
 if __name__ == "__main__":

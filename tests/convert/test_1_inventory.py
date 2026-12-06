@@ -14,7 +14,9 @@ from src.converter.c1_inventory import (
     TITLE_PREFIXES_WITH_PERIODS,
     DEFAULT_ROLE_PATTERNS,
     Mention,
+    _detect_narrator,
 )
+from src.converter.config import NarratorConfig
 
 
 # --------------------------------------------------------------------------- #
@@ -354,6 +356,114 @@ def test_mention_index_sorted():
     for i in range(len(mentions) - 1):
         a, b = mentions[i], mentions[i + 1]
         assert (a.chapter, a.paragraph, a.char_start) <= (b.chapter, b.paragraph, b.char_start)
+
+
+# --------------------------------------------------------------------------- #
+# New Narrator Detection Tests (token-rate + tag-count)
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.slow
+def test_narrator_token_rate_detects_first_person():
+    """First-person novel: token-rate metric triggers narrator detection."""
+    # ~100 tokens, 6 first-person = 6 per 100 → above 3.0 threshold
+    text = (
+        "Chapter 1\n\n"
+        "I walked down the path. My heart raced with anticipation.\n\n"
+        "I saw the ancient blade on the pedestal. It gleamed in the moonlight.\n\n"
+        "My hand reached for it. I felt the power coursing through my veins.\n\n"
+        "The wind whispered my name. I knew my destiny had arrived."
+    )
+    cfg = CharacterConfig(
+        min_mentions_for_character=1,
+        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+    )
+    inventory = run_inventory(text, cfg)
+
+    narrator = next((c for c in inventory.characters if c.kind == "narrator"), None)
+    assert narrator is not None, "First-person token rate should trigger narrator detection"
+    assert narrator.first_person is True
+
+
+@pytest.mark.slow
+def test_narrator_tag_count_detects_first_person():
+    """First-person novel: tag-count metric triggers narrator detection."""
+    # Fewer tokens but 5+ "I + verb" tags
+    text = (
+        "Chapter 1\n\n"
+        "I walked down the path. \"I will win,\" I said.\n\n"
+        "I saw the blade. \"I must take it,\" I whispered.\n\n"
+        "I reached out. \"I claim this,\" I declared.\n\n"
+        "The wind blew. \"I am ready,\" I shouted.\n\n"
+        "I smiled. \"I have won,\" I thought."
+    )
+    cfg = CharacterConfig(
+        min_mentions_for_character=1,
+        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+    )
+    inventory = run_inventory(text, cfg)
+
+    narrator = next((c for c in inventory.characters if c.kind == "narrator"), None)
+    assert narrator is not None, "Tag count should trigger narrator detection"
+    assert narrator.first_person is True
+
+
+@pytest.mark.slow
+def test_narrator_not_triggered_by_quoted_i():
+    """Third-person with 'I said' inside quotes should NOT trigger narrator."""
+    # Many "I said" inside dialogue, but narrator not first-person
+    text = (
+        "Chapter 1\n\n"
+        "Lin Feng walked down the path. \"I will win,\" he said.\n\n"
+        "He saw the blade. \"I must take it,\" he whispered.\n\n"
+        "He reached out. \"I claim this,\" he declared.\n\n"
+        "The wind blew. \"I am ready,\" he shouted.\n\n"
+        "He smiled. \"I have won,\" he thought."
+    )
+    cfg = CharacterConfig(
+        min_mentions_for_character=1,
+        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+    )
+    inventory = run_inventory(text, cfg)
+
+    narrator = next((c for c in inventory.characters if c.kind == "narrator"), None)
+    assert narrator is None, "Quoted 'I' should not trigger narrator detection"
+
+
+@pytest.mark.slow
+def test_chapter_i_heading_no_mention():
+    """Chapter I heading should not create a narrator mention."""
+    text = (
+        "Chapter I\n\n"
+        "Lin Feng drew his sword.\n\n"
+        "Chapter II\n\n"
+        "He struck the enemy."
+    )
+    cfg = CharacterConfig(min_mentions_for_character=1)
+    inventory = run_inventory(text, cfg)
+
+    narrator = next((c for c in inventory.characters if c.kind == "narrator"), None)
+    assert narrator is None, "Chapter I should not be mistaken for first-person"
+
+
+@pytest.mark.slow
+def test_narrator_detected_with_either_signal():
+    """Either token-rate OR tag-count should trigger narrator (OR logic)."""
+    # Low token rate but high tag count
+    text = (
+        "Chapter 1\n\n"
+        "The path stretched ahead. \"I will win,\" I said.\n\n"
+        "The blade waited. \"I must take it,\" I whispered.\n\n"
+        "I reached. \"I claim this,\" I declared.\n\n"
+        "The wind rose. \"I am ready,\" I shouted."
+    )
+    cfg = CharacterConfig(
+        min_mentions_for_character=1,
+        narrator=NarratorConfig(enabled=True, min_rate_per_100=10.0, min_i_tags=3)
+    )
+    inventory = run_inventory(text, cfg)
+
+    narrator = next((c for c in inventory.characters if c.kind == "narrator"), None)
+    assert narrator is not None, "Either signal should suffice with OR logic"
 
 
 @pytest.mark.slow

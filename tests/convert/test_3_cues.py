@@ -356,5 +356,152 @@ def test_cues_no_characters():
         assert c.mentions == []
 
 
+# --------------------------------------------------------------------------- #
+# POV / Narrator Tests
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.slow
+def test_first_person_narrator_pov_on_unquoted_lines():
+    """First-person narrator: unquoted lines get POV = narrator_id."""
+    text = (
+        "Chapter 1\n\n"
+        "I walked down the path. My heart raced.\n\n"
+        "\"I will win,\" I said.\n\n"
+        "The wind blew cold against my face.\n\n"
+        "\"You cannot stop me,\" the elder replied."
+    )
+    prep = preprocess(text, is_text=True)
+    inv = build_inventory(prep, CharacterConfig(
+        min_mentions_for_character=1,
+        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+    ))
+    beats = split_boundary(prep)
+    cfg = load_config("configs/pipeline1.yaml")
+    cues = annotate_cues(beats, inv, cfg.cues)
+
+    # Find narrator
+    narrator_id = next((c.id for c in inv.characters if c.kind == "narrator"), None)
+    assert narrator_id is not None
+
+    # Unquoted narration lines should have pov_character = narrator_id
+    for cue in cues:
+        if not cue.raw_line.quoted and not cue.raw_line.scare_quote:
+            assert cue.pov_character == narrator_id, \
+                f"Unquoted line should have narrator POV: {cue.raw_line.text[:50]}"
+
+
+@pytest.mark.slow
+def test_first_person_narrator_pov_survives_scene_break():
+    """First-person narrator POV persists across scene breaks."""
+    text = (
+        "Chapter 1\n\n"
+        "I walked down the path. My heart raced.\n\n"
+        "***\n\n"
+        "I stood in the courtyard. The wind blew.\n\n"
+        "***\n\n"
+        "I drew my sword."
+    )
+    prep = preprocess(text, is_text=True)
+    inv = build_inventory(prep, CharacterConfig(
+        min_mentions_for_character=1,
+        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+    ))
+    beats = split_boundary(prep)
+    cfg = load_config("configs/pipeline1.yaml")
+    cues = annotate_cues(beats, inv, cfg.cues)
+
+    narrator_id = next((c.id for c in inv.characters if c.kind == "narrator"), None)
+    assert narrator_id is not None
+
+    # All unquoted lines should have narrator POV, even after scene breaks
+    for cue in cues:
+        if not cue.raw_line.quoted and not cue.raw_line.scare_quote:
+            assert cue.pov_character == narrator_id
+
+
+@pytest.mark.slow
+def test_third_person_no_narrator_pov():
+    """Third-person novel: no narrator, POV works as before."""
+    text = (
+        "Chapter 1\n\n"
+        "Lin Feng walked down the path. His heart raced.\n\n"
+        "\"I will win,\" he said.\n\n"
+        "The elder nodded. \"Good.\""
+    )
+    prep = preprocess(text, is_text=True)
+    inv = build_inventory(prep, CharacterConfig(
+        min_mentions_for_character=1,
+        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+    ))
+    beats = split_boundary(prep)
+    cfg = load_config("configs/pipeline1.yaml")
+    cues = annotate_cues(beats, inv, cfg.cues)
+
+    # No narrator should be detected
+    narrator_exists = any(c.kind == "narrator" for c in inv.characters)
+    assert not narrator_exists
+
+    # POV should not be forced to a narrator
+    for cue in cues:
+        # POV may be set from explicit mentions, but not defaulted
+        pass  # Just verify no crash
+
+
+@pytest.mark.slow
+def test_quoted_i_not_linked_to_narrator():
+    """'I' inside quotes should not create narrator mentions."""
+    text = (
+        "Chapter 1\n\n"
+        "Lin Feng stood tall. \"I will win,\" he said.\n\n"
+        "\"I am ready,\" the guard shouted."
+    )
+    prep = preprocess(text, is_text=True)
+    inv = build_inventory(prep, CharacterConfig(
+        min_mentions_for_character=1,
+        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+    ))
+    beats = split_boundary(prep)
+    cfg = load_config("configs/pipeline1.yaml")
+    cues = annotate_cues(beats, inv, cfg.cues)
+
+    # Check that no mention with text="I" is linked to a narrator
+    narrator_id = next((c.id for c in inv.characters if c.kind == "narrator"), None)
+    for cue in cues:
+        for mention in cue.mentions:
+            if mention.text.strip() == "I" and narrator_id:
+                assert mention.resolved_to != narrator_id, \
+                    "Quoted 'I' should not link to narrator"
+
+
+@pytest.mark.slow
+def test_unquoted_i_forms_link_to_narrator():
+    """Unquoted 'I', 'I'm', 'I'd', 'I'll', 'I've' link to narrator."""
+    text = (
+        "Chapter 1\n\n"
+        "I walked down the path. I'm ready for this.\n\n"
+        "I'd do it again. I'll never forget. I've seen it all."
+    )
+    prep = preprocess(text, is_text=True)
+    inv = build_inventory(prep, CharacterConfig(
+        min_mentions_for_character=1,
+        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+    ))
+    beats = split_boundary(prep)
+    cfg = load_config("configs/pipeline1.yaml")
+    cues = annotate_cues(beats, inv, cfg.cues)
+
+    narrator_id = next((c.id for c in inv.characters if c.kind == "narrator"), None)
+    assert narrator_id is not None
+
+    # Count pronoun mentions linked to narrator
+    narrator_pronouns = 0
+    for cue in cues:
+        for mention in cue.mentions:
+            if mention.is_pronoun and mention.resolved_to == narrator_id:
+                narrator_pronouns += 1
+
+    assert narrator_pronouns >= 5, "Should link all I-forms to narrator"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

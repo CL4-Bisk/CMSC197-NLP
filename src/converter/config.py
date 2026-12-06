@@ -33,6 +33,18 @@ class PreprocessConfig:
 
 
 @dataclass(frozen=True)
+class NarratorConfig:
+    """Narrator detection configuration (Stage 1)."""
+    enabled: bool = True
+    # Token-rate metric: first-person pronouns per 100 tokens outside quotes
+    min_rate_per_100: float = 3.0
+    # Tag-count metric: absolute count of "I + speech verb" outside quotes
+    min_i_tags: int = 5
+    # Either signal sufficient (OR logic)
+    either_signal_sufficient: bool = True
+
+
+@dataclass(frozen=True)
 class CharacterConfig:
     ner_model: Literal["spacy_sm", "spacy_trf", "flair"] = "spacy_sm"
     coref_model: Literal["fastcoref", "lingmess", "none"] = "fastcoref"
@@ -40,6 +52,8 @@ class CharacterConfig:
     title_prefixes: tuple[str, ...] = TITLE_PREFIXES_WITH_PERIODS
     min_mentions_for_character: int = 2
     role_patterns: tuple[str, ...] = DEFAULT_ROLE_PATTERNS
+    narrator: NarratorConfig = field(default_factory=NarratorConfig)
+    # DEPRECATED: kept for backward compat, not used with new metrics
     narrator_detection: bool = True
     narrator_min_consistency: float = 0.8
 
@@ -121,6 +135,9 @@ class TimeConfig:
 class POVConfig:
     track_explicit: bool = True
     track_dialogue_speaker: bool = True
+    # First-person narrator: default POV = narrator_id for unquoted lines
+    # Only active when a narrator character exists
+    first_person_narrator: bool = True
 
 
 @dataclass(frozen=True)
@@ -222,6 +239,30 @@ def _build_character_config(cfg: dict) -> CharacterConfig:
     title_prefixes = cfg.get("title_prefixes", [])
     if not title_prefixes:
         title_prefixes = TITLE_PREFIXES_WITH_PERIODS
+
+    # New nested narrator config
+    narrator_cfg = cfg.get("narrator", {})
+    narrator_config = NarratorConfig(
+        enabled=narrator_cfg.get("enabled", True),
+        min_rate_per_100=narrator_cfg.get("min_rate_per_100", 3.0),
+        min_i_tags=narrator_cfg.get("min_i_tags", 5),
+        either_signal_sufficient=narrator_cfg.get("either_signal_sufficient", True),
+    )
+
+    # Backward compat: if old flat keys present and narrator not explicitly set, map them
+    if "narrator" not in cfg:
+        if cfg.get("narrator_detection", True) is False:
+            narrator_config = NarratorConfig(enabled=False)
+        elif "narrator_min_consistency" in cfg:
+            # Old metric was paragraph-ratio (0.8); new metric is per-100-token-rate.
+            # No direct mapping; warn if old key used without new config.
+            import warnings
+            warnings.warn(
+                "narrator_min_consistency is deprecated; use narrator.min_rate_per_100 instead",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+
     return CharacterConfig(
         ner_model=cfg.get("ner_model", "spacy_sm"),
         coref_model=cfg.get("coref_model", "fastcoref"),
@@ -229,6 +270,7 @@ def _build_character_config(cfg: dict) -> CharacterConfig:
         title_prefixes=tuple(title_prefixes),
         min_mentions_for_character=cfg.get("min_mentions_for_character", 2),
         role_patterns=tuple(cfg.get("role_patterns", [])),
+        narrator=narrator_config,
         narrator_detection=cfg.get("narrator_detection", True),
         narrator_min_consistency=cfg.get("narrator_min_consistency", 0.8),
     )

@@ -351,7 +351,13 @@ POS_FALSE_POSITIVES: frozenset[str] = frozenset({
 })
 
 # Pronouns (for coreference resolution)
+# Includes 1st, 2nd, 3rd person pronouns for coref matching
 PRONOUNS: frozenset[str] = frozenset({
+    # 1st person
+    "i", "me", "my", "mine", "myself", "we", "us", "our", "ours", "ourselves",
+    # 2nd person
+    "you", "your", "yours", "yourself", "yourselves",
+    # 3rd person
     "he", "she", "they", "him", "her", "them", "his", "hers", "theirs",
     "himself", "herself", "themselves", "it", "its", "itself",
 })

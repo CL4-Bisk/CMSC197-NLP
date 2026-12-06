@@ -11,7 +11,7 @@ from typing import Literal, Optional
 
 from rapidfuzz import fuzz
 
-from src.converter.config import CharacterConfig
+from src.converter.config import CharacterConfig, NarratorConfig
 from src.converter.constants import (
     DEFAULT_ROLE_PATTERNS,
     DEFAULT_TITLE_PREFIXES,
@@ -31,6 +31,11 @@ from src.converter.models import (
     Character,
     CharacterInventory,
     PreprocessResult,
+)
+from src.converter.quotes import (
+    count_first_person_outside_quotes,
+    count_i_speech_tags_outside_quotes,
+    count_tokens_outside_quotes,
 )
 
 
@@ -270,6 +275,22 @@ def _extract_proper_nouns_from_chapter(
 def _load_fastcoref(model_name: str = "fastcoref"):
     try:
         import fastcoref
+        import fastcoref.coref_models.modeling_fcoref as mf
+
+        # Monkey-patch for transformers 5.x compatibility
+        # FCorefModel inherits from BertPreTrainedModel which has _tied_weights_keys
+        # but transformers 5.x expects all_tied_weights_keys
+        @property
+        def all_tied_weights_keys(self):
+            twk = getattr(self, '_tied_weights_keys', None)
+            if twk is None:
+                return {}
+            if isinstance(twk, set):
+                return {k: None for k in twk}
+            return twk
+
+        mf.FCorefModel.all_tied_weights_keys = all_tied_weights_keys
+
         return fastcoref.LingMessCoref() if model_name == "lingmess" else fastcoref.FCoref()
     except ImportError:
         return None
@@ -297,21 +318,32 @@ def _resolve_coreferences(
             continue
         try:
             preds = coref_model.predict(texts=[text])
-            clusters = preds[0].get("clusters", [])
+            result = preds[0]
+            clusters = result.clusters
+            char_map = result.char_map  # maps (token_start, token_end) -> (sentence_idx, (char_start, char_end))
+            full_text = result.text
         except Exception:
             continue
 
         for cluster in clusters:
+            # Find antecedent (non-pronoun mention) in cluster
             antecedent_text = None
-            for start, end in cluster:
-                span_text = text[start:end]
+            antecedent_span = None
+            for token_start, token_end in cluster:
+                mapping = char_map.get((token_start, token_end))
+                if mapping is None:
+                    continue
+                sent_idx, (char_start, char_end) = mapping
+                span_text = full_text[char_start:char_end]
                 if span_text.lower() not in PRONOUNS:
                     if antecedent_text is None or len(span_text) > len(antecedent_text):
                         antecedent_text = span_text
+                        antecedent_span = (char_start, char_end)
 
             if antecedent_text is None:
                 continue
 
+            # Match antecedent to known character
             ant_key = _normalize_for_matching(antecedent_text, prefixes)
             target_char = None
             for char in characters:
@@ -325,20 +357,26 @@ def _resolve_coreferences(
             if target_char is None:
                 continue
 
-            for start, end in cluster:
-                span_text = text[start:end]
+            # Add pronoun mentions from this cluster
+            for token_start, token_end in cluster:
+                mapping = char_map.get((token_start, token_end))
+                if mapping is None:
+                    continue
+                sent_idx, (char_start, char_end) = mapping
+                span_text = full_text[char_start:char_end]
                 if span_text.lower() in PRONOUNS:
+                    # Find which paragraph this character offset falls in
                     char_offset = 0
                     para_idx = 0
                     for pi, para in enumerate(chapters[ch_idx - 1].paragraphs):
-                        if start >= char_offset and start < char_offset + len(para.text):
+                        if char_start >= char_offset and char_start < char_offset + len(para.text):
                             para_idx = pi
                             break
                         char_offset += len(para.text) + 2
 
                     para = chapters[ch_idx - 1].paragraphs[para_idx]
-                    mention_start = start - char_offset
-                    mention_end = end - char_offset
+                    mention_start = char_start - char_offset
+                    mention_end = char_end - char_offset
 
                     new_mentions.append(Mention(
                         text=span_text,
@@ -804,71 +842,59 @@ def _filter_non_person_characters(
 
 
 # --------------------------------------------------------------------------- #
-# Narrator Detection
+# Narrator Detection (New: token-rate + tag-count metrics)
 # --------------------------------------------------------------------------- #
-
-def _first_person_ratio(paragraphs: list[Paragraph]) -> float:
-    """Calculate ratio of paragraphs containing first-person pronouns."""
-    if not paragraphs:
-        return 0.0
-    first_person = 0
-    for p in paragraphs:
-        words = set(re.findall(r"\b\w+\b", p.text.lower()))
-        if {"i", "my", "me", "mine"} & words:
-            first_person += 1
-    return first_person / len(paragraphs)
-
 
 def _detect_narrator(
     chapters: list[Chapter],
     characters: list[Character],
-    min_consistency: float,
+    narrator_cfg: NarratorConfig,
 ) -> Optional[Character]:
     """
-    Detect first-person narrator by checking both narration and dialogue.
+    Detect first-person narrator using two independent signals:
 
-    Strategy:
-    1. Check narration paragraphs for first-person ratio
-    2. Check dialogue for first-person patterns ("I said", "I thought", etc.)
-    3. If strong evidence, create narrator character
+    1. Token-rate: first-person pronouns per 100 tokens outside quotes.
+       Threshold: narrator_cfg.min_rate_per_100 (default 3.0)
+
+    2. Tag-count: absolute count of "I + speech verb" outside quotes.
+       Threshold: narrator_cfg.min_i_tags (default 5)
+
+    Either signal sufficient by default (OR logic).
     """
-    narration_paras = []
-    dialogue_paras = []
-
-    for ch in chapters:
-        for para in ch.paragraphs:
-            has_quotes = "“" in para.text or "”" in para.text or '"' in para.text
-            if has_quotes:
-                dialogue_paras.append(para)
-            else:
-                narration_paras.append(para)
-
-    # Check narration for first-person
-    narration_ratio = _first_person_ratio(narration_paras) if narration_paras else 0.0
-
-    # Check dialogue for first-person attribution patterns
-    # Look for patterns like "I said", "I asked", "I thought", "I muttered", etc.
-    dialogue_first_person = 0
-    dialogue_total = 0
-    for para in dialogue_paras:
-        dialogue_total += 1
-        # Look for "I [verb]" patterns in dialogue tags
-        if re.search(r'\bI\s+(?:said|asked|thought|muttered|whispered|shouted|replied|answered|responded|exclaimed|declared|continued|added|wondered|mused|pondered|realized|remembered|recalled)\b', para.text, re.I):
-            dialogue_first_person += 1
-
-    dialogue_ratio = dialogue_first_person / dialogue_total if dialogue_total > 0 else 0.0
-
-    # Combined score: weighted average
-    total_paras = len(narration_paras) + len(dialogue_paras)
-    if total_paras == 0:
+    if not narrator_cfg.enabled:
         return None
 
-    combined_ratio = (
-        narration_ratio * len(narration_paras) +
-        dialogue_ratio * len(dialogue_paras)
-    ) / total_paras
+    # Collect all text from chapters
+    all_text_parts = []
+    for ch in chapters:
+        for para in ch.paragraphs:
+            all_text_parts.append(para.text)
+    full_text = "\n\n".join(all_text_parts)
 
-    if combined_ratio < min_consistency:
+    if not full_text.strip():
+        return None
+
+    # Signal 1: Token-rate metric
+    # Count first-person pronouns outside quotes
+    fp_count = count_first_person_outside_quotes(full_text)
+    # Count total tokens outside quotes
+    total_tokens_outside = count_tokens_outside_quotes(full_text)
+
+    rate_per_100 = (fp_count / total_tokens_outside * 100) if total_tokens_outside > 0 else 0.0
+    rate_signal = rate_per_100 >= narrator_cfg.min_rate_per_100
+
+    # Signal 2: Tag-count metric
+    # Count "I + speech verb" patterns outside quotes
+    i_tag_count = count_i_speech_tags_outside_quotes(full_text)
+    tag_signal = i_tag_count >= narrator_cfg.min_i_tags
+
+    # Combine signals
+    if narrator_cfg.either_signal_sufficient:
+        narrator_detected = rate_signal or tag_signal
+    else:
+        narrator_detected = rate_signal and tag_signal
+
+    if not narrator_detected:
         return None
 
     narrator = Character(
@@ -880,18 +906,6 @@ def _detect_narrator(
         first_person=True,
     )
     return narrator
-
-
-def _first_person_ratio(paragraphs: list[Paragraph]) -> float:
-    """Calculate ratio of paragraphs containing first-person pronouns."""
-    if not paragraphs:
-        return 0.0
-    first_person = 0
-    for p in paragraphs:
-        words = set(re.findall(r"\b\w+\b", p.text.lower()))
-        if {"i", "my", "me", "mine"} & words:
-            first_person += 1
-    return first_person / len(paragraphs)
 
 
 # --------------------------------------------------------------------------- #
@@ -978,8 +992,8 @@ def build_inventory(
 
     # 6. Narrator detection
     narrator = None
-    if config.narrator_detection:
-        narrator = _detect_narrator(chapters, characters, config.narrator_min_consistency)
+    if config.narrator.enabled:
+        narrator = _detect_narrator(chapters, characters, config.narrator)
         if narrator:
             characters.append(narrator)
 
