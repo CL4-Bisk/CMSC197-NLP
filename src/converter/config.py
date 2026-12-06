@@ -151,7 +151,7 @@ class CuesConfig:
 
 @dataclass(frozen=True)
 class EmotionConfig:
-    model: Literal["nrc", "distilroberta", "go_emotions"] = "nrc"
+    model: Literal["nrc", "distilroberta", "go_emotions"] = "distilroberta"
     return_spans: bool = True
     min_words_for_emotion: int = 1
     dominant_top_k: int = 1

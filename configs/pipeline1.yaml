@@ -107,7 +107,7 @@ emotions:
   device: auto
   dominant_top_k: 1
   min_words_for_emotion: 1
-  model: nrc
+  model: distilroberta
   return_spans: true
 exporter:
   auto_split_long_lines: false

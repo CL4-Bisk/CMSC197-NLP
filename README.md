@@ -44,6 +44,9 @@ python main.py path/to/novel.txt --stage 4
 
 # Stage 0 + 1 + 2 + 3 + 4 + 5: Full pipeline (Dialogue Normalization)
 python main.py path/to/novel.txt --stage 5
+
+# Stage 0 + 1 + 2 + 3 + 4 + 5 + 6: + Emotion Annotation
+python main.py path/to/novel.txt --stage 6
 ```
 
 ---
@@ -58,6 +61,7 @@ python main.py path/to/novel.txt --stage 5
 | **3** | `c3_cues` | ✅ Validated | Mention linking, location/time cues, POV tracking, inheritance |
 | **4** | `c4_speakers` | ✅ Validated | Speaker attribution cascade (tag → coref → nearest → alternation → context) |
 | **5** | `c5_dialogue` | ✅ Validated | Dialogue normalization (classify, merge split quotes, merge adjacent same-speaker, LLM rewrite stub) |
+| **6** | `c6_emotions` | ✅ Validated | Emotion annotation (7 Ekman labels, NRC/distilroberta/GoEmotions, trigger spans) |
 
 ---
 
@@ -128,6 +132,7 @@ pytest tests/convert/test_2_boundary.py -v
 pytest tests/convert/test_3_cues.py -v
 pytest tests/convert/test_4_speakers.py -v
 pytest tests/convert/test_5_dialogue.py -v
+pytest tests/convert/test_6_emotions.py -v
 ```
 
 ---
@@ -139,7 +144,7 @@ pytest tests/convert/test_5_dialogue.py -v
 | **README.md** | This file — user-facing quick start |
 | **PIPELINE_STATUS.md** | **Canonical technical reference** — implementation status, design decisions, test counts, data files, file inventory |
 | **docs/PIPELINE_OVERVIEW.md** | Quick-reference card — pipeline diagram, config summary, data flow |
-| **docs/STAGE_*.md** | Per-stage deep dives (0–5) |
+| **docs/STAGE_*.md** | Per-stage deep dives (0–6) |
 
 ---
 
@@ -154,8 +159,9 @@ src/converter/
 ├── c3_cues.py           # Stage 3
 ├── c4_speakers.py       # Stage 4
 ├── c5_dialogue.py       # Stage 5
+├── c6_emotions.py       # Stage 6 🆕
 ├── config.py            # Typed configs + YAML loading
-├── models.py            # Dataclasses (all Corpus A–E types)
+├── models.py            # Dataclasses (all Corpus A–F types)
 └── constants.py         # Shared verb lists, quote pairs, patterns
 
 tests/convert/
@@ -164,7 +170,8 @@ tests/convert/
 ├── test_2_boundary.py
 ├── test_3_cues.py
 ├── test_4_speakers.py
-└── test_5_dialogue.py
+├── test_5_dialogue.py
+└── test_6_emotions.py   # Stage 6 🆕
 
 configs/
 └── pipeline1.yaml
@@ -174,11 +181,15 @@ configs/
 
 ## Extending the Pipeline
 
-Stages 0–5 are validated. Next stages:
+Stages 0–6 are validated. Next stages:
 
-1. Create `c6_emotions.py` with emotion tagging logic
-2. `EmotionConfig` already in `config.py`
-3. Add stage to `main.py`
-4. Write tests in `tests/convert/test_6_emotions.py`
+- **Stage 7** (`c7_segment.py`): Scenario/event segmentation
+- **Stage 8** (`c8_export.py` + `pipeline.py`): VNScript assembly, validation, export
+
+Pattern for new stages:
+1. Create `cN_module.py` with core logic
+2. Add `ModuleConfig` to `config.py`
+3. Add stage runner to `main.py`
+4. Write tests in `tests/convert/test_N_module.py`
 
 Each stage receives only what it needs and outputs a clean dataclass — no hidden state.

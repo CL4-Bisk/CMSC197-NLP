@@ -2,7 +2,7 @@
 """Pipeline 1 v2 (Converter): Web Novel → Structured VN Script.
 
 Validated stages: 0 (preprocessing), 1 (character inventory), 2 (boundary detection),
-3 (cue annotation), 4 (speaker attribution), 5 (dialogue normalization)
+3 (cue annotation), 4 (speaker attribution), 5 (dialogue normalization), 6 (emotions)
 
 Usage:
     python main.py path/to/novel.txt --stage 0          # Single file
@@ -14,6 +14,7 @@ Usage:
     python main.py path/to/novel.txt --stage 3          # Stage 0 + 1 + 2 + 3
     python main.py path/to/novel.txt --stage 4          # Stage 0 + 1 + 2 + 3 + 4
     python main.py path/to/novel.txt --stage 5          # Stage 0 + 1 + 2 + 3 + 4 + 5
+    python main.py path/to/novel.txt --stage 6          # Stage 0 + 1 + 2 + 3 + 4 + 5 + 6
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from src.converter.c2_boundary import split_boundary, BoundaryConfig
 from src.converter.c3_cues import annotate_cues, CuesConfig
 from src.converter.c4_speakers import assign_speakers, SpeakerConfig
 from src.converter.c5_dialogue import attributed_to_dialogue
+from src.converter.c6_emotions import run_emotions
 from src.converter.config import load_config, PipelineConfig
 from src.converter.models import AttributedLine, DialogueLine, RawLine, CuedLine
 
@@ -174,6 +176,25 @@ def run_stage5(config: PipelineConfig, attributed: list[AttributedLine]) -> list
     print(f"  Kind distribution: {kind_counts}")
     print(f"  Lines with stripped tags: {merged_count}")
     print(f"  Rewritten lines (D2): {rewritten_count}")
+
+    return dialogue
+
+
+def run_stage6(config: PipelineConfig, dialogue: list[DialogueLine]) -> list[DialogueLine]:
+    """Run Stage 6: Emotion Annotation."""
+    dialogue = run_emotions(dialogue, config.emotions)
+
+    # Stats for emotions
+    emotion_counts = {}
+    lines_with_emotions = 0
+    for dl in dialogue:
+        if getattr(dl, "emotions", None):
+            lines_with_emotions += 1
+            for e in dl.emotions:
+                emotion_counts[e["label"]] = emotion_counts.get(e["label"], 0) + 1
+
+    print(f"\nEmotion Annotation (Corpus F): {lines_with_emotions} lines annotated")
+    print(f"  Emotion distribution: {emotion_counts}")
 
     return dialogue
 
@@ -382,6 +403,7 @@ def _serialize_dialogue_lines(lines: list[DialogueLine]) -> list[dict]:
             "raw_text": dl.raw_text,
             "stripped_tag": dl.stripped_tag,
             "rewritten": dl.rewritten,
+            "emotions": getattr(dl, "emotions", None),
         }
         for i, dl in enumerate(lines)
     ]
@@ -459,7 +481,12 @@ def run_pipeline(
 
     # Stage 5
     dialogue = run_stage5(config, attributed)
-    return build_output(5, prep_result, inventory=inventory, dialogue=dialogue)
+    if target_stage == 5:
+        return build_output(5, prep_result, inventory=inventory, dialogue=dialogue)
+
+    # Stage 6
+    dialogue = run_stage6(config, dialogue)
+    return build_output(6, prep_result, inventory=inventory, dialogue=dialogue)
 
 
 def main():
@@ -468,7 +495,7 @@ def main():
     parser.add_argument("-o", "--output", help="Output JSON path")
     parser.add_argument("--config", default="configs/pipeline1.yaml", help="Config YAML path")
     parser.add_argument("--is-text", action="store_true", help="Treat source as raw text, not file path")
-    parser.add_argument("--stage", type=int, default=0, choices=[0, 1, 2, 3, 4, 5], help="Pipeline stage to run (0-5)")
+    parser.add_argument("--stage", type=int, default=0, choices=[0, 1, 2, 3, 4, 5, 6], help="Pipeline stage to run (0-6)")
     args = parser.parse_args()
 
     # Load config
