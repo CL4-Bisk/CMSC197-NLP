@@ -122,18 +122,20 @@ preprocess:
   drop_noise: true
   extra_noise_patterns: []
   single_newline_paragraphs: false
-segmenter:
-  method: embedding
-  min_pov_run_lines: 5
-  min_pov_run_ratio: 0.2
-  min_segment_length: 3
-  pov_persistence_window: 5
-  pov_tracking: true
-  setting_prototypes: auto
-  threshold: 0.5
-  time_detection: rules
-  use_weak_labels: true
-  window_size: 10
+segment:
+  scene_break_boundary: true
+  time_change_boundary: true
+  location_change_boundary: true
+  pov_change_boundary: true
+  character_presence_change: true
+  presence_window: 5
+  presence_jaccard_threshold: 0.3
+  use_embeddings: false
+  embedding_threshold: 0.65
+  embedding_model: all-MiniLM-L6-v2
+  min_segment_lines: 3
+  event_grouping: chapter
+  max_gap_lines: 50
 speaker:
   attribution_window: 3
   llm_confidence_threshold: 0.7

@@ -167,18 +167,49 @@ class EmotionConfig:
 
 
 @dataclass(frozen=True)
-class SegmenterConfig:
-    method: Literal["embedding", "texttiling", "hybrid"] = "embedding"
-    window_size: int = 10
-    threshold: float = 0.5
-    use_weak_labels: bool = True
-    min_segment_length: int = 3
-    time_detection: Literal["rules", "dateparser"] = "rules"
-    setting_prototypes: str = "auto"
-    pov_tracking: bool = True
-    min_pov_run_lines: int = 5
-    min_pov_run_ratio: float = 0.2
-    pov_persistence_window: int = 5
+class SegmentConfig:
+    """Stage 7: Scenario/Event segmentation configuration.
+
+    Hard boundaries (always enforced):
+    - scene_break_boundary: break at scene_break_before
+    - time_change_boundary: break when time_cue changes
+    - location_change_boundary: break when loc_cue changes
+    - pov_change_boundary: break when pov_character changes
+
+    Soft boundary (character presence shift):
+    - character_presence_change: break when Jaccard similarity of character sets
+      in presence_window drops below presence_jaccard_threshold
+
+    Embedding tiebreaker (optional):
+    - use_embeddings: enable cosine-similarity drop detection
+    - embedding_threshold: cosine similarity threshold for boundary
+
+    Event grouping:
+    - event_grouping: "chapter" | "time_gap" | "character_arc"
+    - max_gap_lines: for "time_gap", gap > this starts new event
+    """
+    # Hard boundary triggers
+    scene_break_boundary: bool = True
+    time_change_boundary: bool = True
+    location_change_boundary: bool = True
+    pov_change_boundary: bool = True
+    character_presence_change: bool = True
+
+    # Character presence window
+    presence_window: int = 5
+    presence_jaccard_threshold: float = 0.3
+
+    # Embedding tiebreaker (optional)
+    use_embeddings: bool = False
+    embedding_threshold: float = 0.65
+    embedding_model: str = "all-MiniLM-L6-v2"
+
+    # Minimum segment size
+    min_segment_lines: int = 3
+
+    # Event grouping
+    event_grouping: Literal["chapter", "time_gap", "character_arc"] = "chapter"
+    max_gap_lines: int = 50
 
 
 @dataclass(frozen=True)
@@ -202,7 +233,7 @@ class PipelineConfig:
     dialogue: DialogueConfig = field(default_factory=DialogueConfig)
     cues: CuesConfig = field(default_factory=CuesConfig)
     emotions: EmotionConfig = field(default_factory=EmotionConfig)
-    segmenter: SegmenterConfig = field(default_factory=SegmenterConfig)
+    segment: SegmentConfig = field(default_factory=SegmentConfig)
     exporter: ExporterConfig = field(default_factory=ExporterConfig)
 
     # Runtime
@@ -228,7 +259,7 @@ def load_config(path: str | Path) -> PipelineConfig:
         dialogue=_build_dialogue_config(raw.get("dialogue", {})),
         cues=_build_cues_config(raw.get("cues", {})),
         emotions=_build_emotion_config(raw.get("emotions", {})),
-        segmenter=_build_segmenter_config(raw.get("segmenter", {})),
+        segment=_build_segment_config(raw.get("segment", {})),
         exporter=_build_exporter_config(raw.get("exporter", {})),
     )
 
@@ -378,19 +409,21 @@ def _build_emotion_config(cfg: dict) -> EmotionConfig:
     )
 
 
-def _build_segmenter_config(cfg: dict) -> SegmenterConfig:
-    return SegmenterConfig(
-        method=cfg.get("method", "embedding"),
-        window_size=cfg.get("window_size", 10),
-        threshold=cfg.get("threshold", 0.5),
-        use_weak_labels=cfg.get("use_weak_labels", True),
-        min_segment_length=cfg.get("min_segment_length", 3),
-        time_detection=cfg.get("time_detection", "rules"),
-        setting_prototypes=cfg.get("setting_prototypes", "auto"),
-        pov_tracking=cfg.get("pov_tracking", True),
-        min_pov_run_lines=cfg.get("min_pov_run_lines", 5),
-        min_pov_run_ratio=cfg.get("min_pov_run_ratio", 0.2),
-        pov_persistence_window=cfg.get("pov_persistence_window", 5),
+def _build_segment_config(cfg: dict) -> SegmentConfig:
+    return SegmentConfig(
+        scene_break_boundary=cfg.get("scene_break_boundary", True),
+        time_change_boundary=cfg.get("time_change_boundary", True),
+        location_change_boundary=cfg.get("location_change_boundary", True),
+        pov_change_boundary=cfg.get("pov_change_boundary", True),
+        character_presence_change=cfg.get("character_presence_change", True),
+        presence_window=cfg.get("presence_window", 5),
+        presence_jaccard_threshold=cfg.get("presence_jaccard_threshold", 0.3),
+        use_embeddings=cfg.get("use_embeddings", False),
+        embedding_threshold=cfg.get("embedding_threshold", 0.65),
+        embedding_model=cfg.get("embedding_model", "all-MiniLM-L6-v2"),
+        min_segment_lines=cfg.get("min_segment_length", 3),
+        event_grouping=cfg.get("event_grouping", "chapter"),
+        max_gap_lines=cfg.get("max_gap_lines", 50),
     )
 
 
@@ -423,7 +456,7 @@ def merge_config(base: PipelineConfig, overrides: dict) -> PipelineConfig:
         dialogue=_merge_dataclass(base.dialogue, overrides.get("dialogue", {})),
         cues=_merge_dataclass(base.cues, overrides.get("cues", {})),
         emotions=_merge_dataclass(base.emotions, overrides.get("emotions", {})),
-        segmenter=_merge_dataclass(base.segmenter, overrides.get("segmenter", {})),
+        segment=_merge_dataclass(base.segment, overrides.get("segment", {})),
         exporter=_merge_dataclass(base.exporter, overrides.get("exporter", {})),
         source_path=overrides.get("source_path", base.source_path),
         is_text=overrides.get("is_text", base.is_text),

@@ -159,6 +159,59 @@ class DialogueLine:
 
 
 # --------------------------------------------------------------------------- #
+# Stage 7: Scenario/Event Models
+# --------------------------------------------------------------------------- #
+
+@dataclass
+class Scenario:
+    """A narrative scenario (scene) — a contiguous segment of lines with consistent context."""
+    id: str                          # e.g., "sc_001"
+    name: str                        # Derived: "Library - Morning Confrontation"
+    line_start: int                  # Global line index (inclusive)
+    line_end: int                    # Global line index (inclusive)
+    chapter: int                     # Primary chapter
+    paragraphs: tuple[int, int]      # Para range (start, end)
+    time_cue: Optional[TimeOfDay]    # Aggregated from lines
+    loc_cue: Optional[str]           # Aggregated from lines
+    pov_character: Optional[str]     # Character ID (from lines' pov_character or speaker)
+    characters_present: set[str]     # Character IDs with dialogue/thought in scenario
+    summary: str = ""                # 1-sentence summary (future LLM/rule-based)
+
+    def line_count(self) -> int:
+        return self.line_end - self.line_start + 1
+
+    def contains_line(self, line_idx: int) -> bool:
+        return self.line_start <= line_idx <= self.line_end
+
+
+@dataclass
+class Event:
+    """A narrative event — a group of related scenarios (e.g., a chapter arc)."""
+    id: str                          # e.g., "evt_001"
+    name: str                        # "The Library Incident"
+    scenario_ids: list[str]          # Ordered list of scenario IDs
+    chapter_range: tuple[int, int]   # Spanning chapters (start, end)
+    description: str = ""            # Multi-line summary (future LLM/rule-based)
+
+    def scenario_count(self) -> int:
+        return len(self.scenario_ids)
+
+
+@dataclass
+class SegmentResult:
+    """Stage 7 output: scenarios and events."""
+    scenarios: list[Scenario]
+    events: list[Event]
+    line_to_scenario: dict[int, str]  # line_idx -> scenario_id
+
+    def get_scenario(self, line_idx: int) -> Optional[Scenario]:
+        sc_id = self.line_to_scenario.get(line_idx)
+        if sc_id:
+            return next((s for s in self.scenarios if s.id == sc_id), None)
+        return None
+
+
+# --------------------------------------------------------------------------- #
 # Constants
 # --------------------------------------------------------------------------- #
 

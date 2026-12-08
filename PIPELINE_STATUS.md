@@ -4,10 +4,10 @@
 
 > **Documentation:** This is the internal technical reference.  
 > External/user-facing docs: [README.md](README.md)  
-> Per-stage deep dives: `docs/STAGE_0_PREPROCESS.md` through `docs/STAGE_5_DIALOGUE.md`
+> Per-stage deep dives: `docs/STAGE_0_PREPROCESS.md` through `docs/STAGE_6_EMOTIONS.md`
 
 ---
-**Validated stages:** 0 (preprocessing), 1 (character inventory), 2 (boundary detection), 3 (cue annotation), 4 (speaker attribution), 5 (dialogue normalization), 6 (emotions)
+**Validated stages:** 0 (preprocessing), 1 (character inventory), 2 (boundary detection), 3 (cue annotation), 4 (speaker attribution), 5 (dialogue normalization), 6 (emotions), 7 (scenario/event segmentation)
 
 ---
 
@@ -140,18 +140,53 @@ Out: `DialogueLine.emotions` field (list of predictions).
 ---
 
 ## Stage 7. Scenarios and Events
-**Module:** `c7_segment.py` ❌ **NOT IMPLEMENTED**
+**Module:** `c7_segment.py` ✅ **Complete**
 
-In: E lines.
+In: Corpus F (DialogueLine list from Stage 6 — spoken + thought + narration with cues).
 Does:
-- ❌ Set hard boundaries at scene breaks and changes in time or place cues
-- ❌ Add a boundary when the set of characters present changes over a window
-- ❌ Use embeddings only as a tiebreaker
-- ❌ Derive scenario name, time and background from the aggregated cues
-- ❌ Group scenarios into events by whatever rule you fix in the schema
+- ✅ **Hard boundaries** (always enforced):
+  - Scene breaks (`scene_break_before`)
+  - Time cue changes (`time_cue` differs)
+  - Location cue changes (`loc_cue` differs)
+  - POV character changes (`pov_character` differs)
+- ✅ **Soft boundary** (character presence shift):
+  - Jaccard similarity of character sets in sliding window drops below threshold
+  - Window size & threshold configurable
+- ✅ **Embedding tiebreaker** (optional, disabled by default):
+  - Cosine similarity drop between adjacent lines using sentence-transformers
+  - Only applied where no hard boundary exists
+- ✅ **Min segment enforcement**: segments < `min_segment_lines` merged with adjacent (never across hard boundaries)
+- ✅ **Scenario metadata aggregation** from lines:
+  - `name`: derived from loc_cue, time_cue, pov_character, top speaker
+  - `time_cue`: most frequent non-None in segment
+  - `loc_cue`: most frequent non-None in segment
+  - `pov_character`: most frequent non-None, fallback to top speaker
+  - `characters_present`: union of all speakers in segment
+- ✅ **Event grouping** (configurable):
+  - `chapter`: all scenarios in same chapter = one event (default)
+  - `time_gap`: gap > `max_gap_lines` between scenarios = new event
+  - `character_arc`: POV/character continuity tracking
 
-Modules: `c7_segment.py` (rework: drop the per-line setting signal, adjacent-line Jaccard and substring time matching).
-Out: scenarios (and events), each pointing at its line ids.
+Modules: `c7_segment.py`; optional `sentence-transformers` for embeddings.
+Out: `SegmentResult` with `scenarios: list[Scenario]`, `events: list[Event]`, `line_to_scenario: dict[int, str]`.
+
+**Config (`configs/pipeline1.yaml`):**
+```yaml
+segment:
+  scene_break_boundary: true
+  time_change_boundary: true
+  location_change_boundary: true
+  pov_change_boundary: true
+  character_presence_change: true
+  presence_window: 5
+  presence_jaccard_threshold: 0.3
+  use_embeddings: false
+  embedding_model: all-MiniLM-L6-v2
+  embedding_threshold: 0.65
+  min_segment_lines: 3
+  event_grouping: chapter
+  max_gap_lines: 50
+```
 
 ---
 
@@ -192,6 +227,7 @@ All stages configured via YAML. Loaded by `config.py` into typed `PipelineConfig
 | `test_4_speakers.py` | 23 | Fast |
 | `test_5_dialogue.py` | 29 | Fast |
 | `test_6_emotions.py` | 16 | 2 `@slow` (require transformers model) |
+| `test_7_segment.py` | 26 | Fast (unit + integration) 🆕 |
 
 Run: `pytest tests/convert/ -v` (add `-m slow` for integration tests)
 
@@ -207,7 +243,8 @@ python main.py path/to/novel.txt --stage 2   # Stages 0–2
 python main.py path/to/novel.txt --stage 3   # Stages 0–3
 python main.py path/to/novel.txt --stage 4   # Stages 0–4
 python main.py path/to/novel.txt --stage 5   # Stages 0–5
-python main.py path/to/novel.txt --stage 6   # Stages 0–6 (max validated)
+python main.py path/to/novel.txt --stage 6   # Stages 0–6
+python main.py path/to/novel.txt --stage 7   # Stages 0–7 (max validated)
 ```
 
 ---
@@ -224,10 +261,10 @@ python main.py path/to/novel.txt --stage 6   # Stages 0–6 (max validated)
 | 4 | ✅ Complete | `c4_speakers.py` |
 | 5 | ✅ Complete | `c5_dialogue.py` |
 | 6 | ✅ Complete | `c6_emotions.py` |
-| 7 | ❌ Missing | `c7_segment.py` |
+| **7** | ✅ **Complete** | `c7_segment.py` 🆕 |
 | 8 | ❌ Missing | `c8_export.py` + `pipeline.py` |
 
-**Validated pipeline: Stages 0–6.** Stages 7–8 need implementation.
+**Validated pipeline: Stages 0–7.** Stage 8 needs implementation.
 
 ---
 
@@ -300,7 +337,7 @@ python main.py path/to/novel.txt --stage 6   # Stages 0–6 (max validated)
 ### Source Code
 - `src/converter/config.py` — All stage configs (frozen dataclasses)
 - `src/converter/constants.py` — Shared constants (verbs, prefixes, quote pairs, etc.)
-- `src/converter/models.py` — Corpus A/B/C/D/E/F data classes
+- `src/converter/models.py` — Corpus A/B/C/D/E/F data classes + Scenario/Event
 - `src/converter/c0_preprocess.py` — Stage 0
 - `src/converter/c0b_clean_names.py` — Stage 0.5 (created, not used in pipeline)
 - `src/converter/c1_inventory.py` — Stage 1
@@ -309,6 +346,7 @@ python main.py path/to/novel.txt --stage 6   # Stages 0–6 (max validated)
 - `src/converter/c4_speakers.py` — Stage 4 (renamed from c4_attribution)
 - `src/converter/c5_dialogue.py` — Stage 5
 - `src/converter/c6_emotions.py` — Stage 6 🆕
+- `src/converter/c7_segment.py` — Stage 7 🆕
 
 ### Tests
 - `tests/convert/test_0_preprocess.py` — 45 tests
@@ -318,6 +356,7 @@ python main.py path/to/novel.txt --stage 6   # Stages 0–6 (max validated)
 - `tests/convert/test_4_speakers.py` — 23 tests
 - `tests/convert/test_5_dialogue.py` — 29 tests
 - `tests/convert/test_6_emotions.py` — 16 tests (2 `@slow` requiring transformers) 🆕
+- `tests/convert/test_7_segment.py` — 26 tests 🆕
 
 ### Documentation
 - `PIPELINE_STATUS.md` — Implementation tracker (this file)
@@ -329,4 +368,5 @@ python main.py path/to/novel.txt --stage 6   # Stages 0–6 (max validated)
 - `docs/STAGE_4_SPEAKERS.md` — Stage 4 details
 - `docs/STAGE_5_DIALOGUE.md` — Stage 5 details
 - `docs/STAGE_6_EMOTIONS.md` — Stage 6 details 🆕
+- `docs/STAGE_7_SEGMENT.md` — Stage 7 details 🆕
 - `README.md` — User-facing documentation

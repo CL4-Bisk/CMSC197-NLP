@@ -47,6 +47,9 @@ python main.py path/to/novel.txt --stage 5
 
 # Stage 0 + 1 + 2 + 3 + 4 + 5 + 6: + Emotion Annotation
 python main.py path/to/novel.txt --stage 6
+
+# Stage 0 + 1 + 2 + 3 + 4 + 5 + 6 + 7: + Scenario/Event Segmentation
+python main.py path/to/novel.txt --stage 7
 ```
 
 ---
@@ -62,6 +65,7 @@ python main.py path/to/novel.txt --stage 6
 | **4** | `c4_speakers` | ✅ Validated | Speaker attribution cascade (tag → coref → nearest → alternation → context) |
 | **5** | `c5_dialogue` | ✅ Validated | Dialogue normalization (classify, merge split quotes, merge adjacent same-speaker, LLM rewrite stub) |
 | **6** | `c6_emotions` | ✅ Validated | Emotion annotation (7 Ekman labels, NRC/distilroberta/GoEmotions, trigger spans) |
+| **7** | `c7_segment` | ✅ Validated | Scenario/event segmentation (hard + soft boundaries, event grouping) 🆕 |
 
 ---
 
@@ -133,6 +137,7 @@ pytest tests/convert/test_3_cues.py -v
 pytest tests/convert/test_4_speakers.py -v
 pytest tests/convert/test_5_dialogue.py -v
 pytest tests/convert/test_6_emotions.py -v
+pytest tests/convert/test_7_segment.py -v  # Stage 7 🆕
 ```
 
 ---
@@ -144,7 +149,7 @@ pytest tests/convert/test_6_emotions.py -v
 | **README.md** | This file — user-facing quick start |
 | **PIPELINE_STATUS.md** | **Canonical technical reference** — implementation status, design decisions, test counts, data files, file inventory |
 | **docs/PIPELINE_OVERVIEW.md** | Quick-reference card — pipeline diagram, config summary, data flow |
-| **docs/STAGE_*.md** | Per-stage deep dives (0–6) |
+| **docs/STAGE_*.md** | Per-stage deep dives (0–7) 🆕 |
 
 ---
 
@@ -160,8 +165,9 @@ src/converter/
 ├── c4_speakers.py       # Stage 4
 ├── c5_dialogue.py       # Stage 5
 ├── c6_emotions.py       # Stage 6 🆕
+├── c7_segment.py        # Stage 7 🆕
 ├── config.py            # Typed configs + YAML loading
-├── models.py            # Dataclasses (all Corpus A–F types)
+├── models.py            # Dataclasses (all Corpus A–F types + Scenario/Event)
 └── constants.py         # Shared verb lists, quote pairs, patterns
 
 tests/convert/
@@ -171,7 +177,8 @@ tests/convert/
 ├── test_3_cues.py
 ├── test_4_speakers.py
 ├── test_5_dialogue.py
-└── test_6_emotions.py   # Stage 6 🆕
+├── test_6_emotions.py   # Stage 6 🆕
+└── test_7_segment.py    # Stage 7 🆕
 
 configs/
 └── pipeline1.yaml
@@ -181,9 +188,8 @@ configs/
 
 ## Extending the Pipeline
 
-Stages 0–6 are validated. Next stages:
+Stages 0–7 are validated. Next stage:
 
-- **Stage 7** (`c7_segment.py`): Scenario/event segmentation
 - **Stage 8** (`c8_export.py` + `pipeline.py`): VNScript assembly, validation, export
 
 Pattern for new stages:

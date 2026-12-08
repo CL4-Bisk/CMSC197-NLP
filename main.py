@@ -2,7 +2,8 @@
 """Pipeline 1 v2 (Converter): Web Novel → Structured VN Script.
 
 Validated stages: 0 (preprocessing), 1 (character inventory), 2 (boundary detection),
-3 (cue annotation), 4 (speaker attribution), 5 (dialogue normalization), 6 (emotions)
+3 (cue annotation), 4 (speaker attribution), 5 (dialogue normalization), 6 (emotions),
+7 (scenario/event segmentation)
 
 Usage:
     python main.py path/to/novel.txt --stage 0          # Single file
@@ -15,6 +16,7 @@ Usage:
     python main.py path/to/novel.txt --stage 4          # Stage 0 + 1 + 2 + 3 + 4
     python main.py path/to/novel.txt --stage 5          # Stage 0 + 1 + 2 + 3 + 4 + 5
     python main.py path/to/novel.txt --stage 6          # Stage 0 + 1 + 2 + 3 + 4 + 5 + 6
+    python main.py path/to/novel.txt --stage 7          # Stage 0 + 1 + 2 + 3 + 4 + 5 + 6 + 7
 """
 
 from __future__ import annotations
@@ -34,8 +36,16 @@ from src.converter.c3_cues import annotate_cues, CuesConfig
 from src.converter.c4_speakers import assign_speakers, SpeakerConfig
 from src.converter.c5_dialogue import attributed_to_dialogue
 from src.converter.c6_emotions import run_emotions
+from src.converter.c7_segment import segment_scenarios, SegmentResult
 from src.converter.config import load_config, PipelineConfig
-from src.converter.models import AttributedLine, DialogueLine, RawLine, CuedLine
+from src.converter.models import (
+    AttributedLine,
+    DialogueLine,
+    RawLine,
+    CuedLine,
+    Scenario,
+    Event,
+)
 
 
 # --------------------------------------------------------------------------- #
@@ -197,6 +207,22 @@ def run_stage6(config: PipelineConfig, dialogue: list[DialogueLine]) -> list[Dia
     print(f"  Emotion distribution: {emotion_counts}")
 
     return dialogue
+
+
+def run_stage7(config: PipelineConfig, dialogue: list[DialogueLine]) -> SegmentResult:
+    """Run Stage 7: Scenario/Event Segmentation."""
+    result = segment_scenarios(dialogue, config.segment)
+
+    print(f"\nScenario Segmentation (Stage 7): {len(result.scenarios)} scenarios, {len(result.events)} events")
+    for sc in result.scenarios:
+        time_str = sc.time_cue.value if sc.time_cue else "N/A"
+        loc_str = sc.loc_cue or "N/A"
+        pov_str = sc.pov_character or "N/A"
+        print(f"  {sc.id}: {sc.name} (lines {sc.line_start}-{sc.line_end}, ch{sc.chapter}, time={time_str}, loc={loc_str}, POV={pov_str})")
+    for evt in result.events:
+        print(f"  {evt.id}: {evt.name} (scenarios: {evt.scenario_ids}, ch{evt.chapter_range[0]}-{evt.chapter_range[1]})")
+
+    return result
 
 
 # --------------------------------------------------------------------------- #
@@ -410,6 +436,38 @@ def _serialize_dialogue_lines(lines: list[DialogueLine]) -> list[dict]:
     ]
 
 
+def _serialize_scenarios(scenarios: list[Scenario]) -> list[dict]:
+    return [
+        {
+            "id": sc.id,
+            "name": sc.name,
+            "line_start": sc.line_start,
+            "line_end": sc.line_end,
+            "chapter": sc.chapter,
+            "paragraphs": list(sc.paragraphs),
+            "time_cue": sc.time_cue.value if sc.time_cue else None,
+            "loc_cue": sc.loc_cue,
+            "pov_character": sc.pov_character,
+            "characters_present": list(sc.characters_present),
+            "summary": sc.summary,
+        }
+        for sc in scenarios
+    ]
+
+
+def _serialize_events(events: list[Event]) -> list[dict]:
+    return [
+        {
+            "id": evt.id,
+            "name": evt.name,
+            "scenario_ids": evt.scenario_ids,
+            "chapter_range": list(evt.chapter_range),
+            "description": evt.description,
+        }
+        for evt in events
+    ]
+
+
 def build_output(
     stage: int,
     prep_result: PreprocessResult,
@@ -418,6 +476,7 @@ def build_output(
     cues: list[CuedLine] | None = None,
     attributed: list[AttributedLine] | None = None,
     dialogue: list[DialogueLine] | None = None,
+    segment_result: SegmentResult | None = None,
 ) -> dict:
     """Build output dict for a given stage, reusing shared data."""
     base = {
@@ -440,6 +499,11 @@ def build_output(
 
     if stage >= 5 and dialogue:
         base["lines"] = _serialize_dialogue_lines(dialogue)
+
+    if stage >= 7 and segment_result:
+        base["scenarios"] = _serialize_scenarios(segment_result.scenarios)
+        base["events"] = _serialize_events(segment_result.events)
+        base["line_to_scenario"] = segment_result.line_to_scenario
 
     return base
 
@@ -487,7 +551,12 @@ def run_pipeline(
 
     # Stage 6
     dialogue = run_stage6(config, dialogue)
-    return build_output(6, prep_result, inventory=inventory, dialogue=dialogue)
+    if target_stage == 6:
+        return build_output(6, prep_result, inventory=inventory, dialogue=dialogue)
+
+    # Stage 7
+    segment_result = run_stage7(config, dialogue)
+    return build_output(7, prep_result, inventory=inventory, dialogue=dialogue, segment_result=segment_result)
 
 
 def main():
@@ -496,7 +565,7 @@ def main():
     parser.add_argument("-o", "--output", help="Output JSON path")
     parser.add_argument("--config", default="configs/pipeline1.yaml", help="Config YAML path")
     parser.add_argument("--is-text", action="store_true", help="Treat source as raw text, not file path")
-    parser.add_argument("--stage", type=int, default=0, choices=[0, 1, 2, 3, 4, 5, 6], help="Pipeline stage to run (0-6)")
+    parser.add_argument("--stage", type=int, default=0, choices=[0, 1, 2, 3, 4, 5, 6, 7], help="Pipeline stage to run (0-7)")
     args = parser.parse_args()
 
     # Load config
