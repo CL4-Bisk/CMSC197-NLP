@@ -33,6 +33,7 @@ from src.converter.models import (
     PreprocessResult,
 )
 from src.converter.quotes import (
+    build_quote_mask,
     count_first_person_outside_quotes,
     count_i_speech_tags_outside_quotes,
     count_tokens_outside_quotes,
@@ -298,6 +299,176 @@ def _load_fastcoref(model_name: str = "fastcoref"):
         return None
 
 
+# --------------------------------------------------------------------------- #
+# Chunked Coreference Resolution
+# --------------------------------------------------------------------------- #
+
+# Chunking config for large texts
+_COREF_CHUNK_TOKENS = 400    # Max tokens per chunk (model limit 512)
+_COREF_CHUNK_OVERLAP = 100   # Overlap tokens to catch cross-boundary refs
+_COREF_CHUNK_THRESHOLD = 2000  # Char threshold to trigger chunking
+
+
+def _split_text_into_chunks(text: str, max_tokens: int = _COREF_CHUNK_TOKENS, overlap: int = _COREF_CHUNK_OVERLAP) -> list[tuple[str, int]]:
+    """
+    Split text into overlapping chunks by character count (approximate tokens).
+    Returns list of (chunk_text, offset_in_original).
+    Rough approximation: 1 token ≈ 4 chars for English.
+    """
+    max_chars = max_tokens * 4
+    overlap_chars = overlap * 4
+
+    if len(text) <= max_chars:
+        return [(text, 0)]
+
+    chunks = []
+    start = 0
+    while start < len(text):
+        end = min(start + max_chars, len(text))
+        # Try to break at sentence boundary
+        if end < len(text):
+            # Look for sentence end within last 200 chars
+            search_start = max(start + max_chars - 200, start)
+            sentence_end = max(
+                text.rfind('. ', search_start, end),
+                text.rfind('? ', search_start, end),
+                text.rfind('! ', search_start, end),
+                text.rfind('.\n', search_start, end),
+            )
+            if sentence_end > start:
+                end = sentence_end + 1
+
+        chunk_text = text[start:end]
+        chunks.append((chunk_text, start))
+
+        if end >= len(text):
+            break
+        start = end - overlap_chars
+        if start < 0:
+            start = 0
+
+    return chunks
+
+
+def _resolve_coreferences_chunked(
+    text: str,
+    chapters: list[Chapter],
+    ch_idx: int,
+    characters: list[Character],
+    coref_model,
+    prefixes: tuple[str, ...],
+) -> list[Mention]:
+    """
+    Process coreference resolution on chunked text.
+    Simpler approach: process each chunk independently, extract pronoun resolutions,
+    map back to original coordinates, and deduplicate.
+    """
+    if not text.strip():
+        return []
+
+    chunks = _split_text_into_chunks(text)
+    if len(chunks) == 1:
+        # Fall through to single-chunk processing
+        return []
+
+    new_mentions: list[Mention] = []
+    seen_mentions = set()  # (chapter, paragraph, char_start, char_end) for deduplication
+
+    # Build character lookup for antecedent matching
+    char_lookup = {}
+    for char in characters:
+        for alias in char.aliases:
+            key = _normalize_for_matching(alias, prefixes)
+            if key:
+                char_lookup[key] = char
+
+    for chunk_text, offset in chunks:
+        try:
+            preds = coref_model.predict(texts=[chunk_text])
+            result = preds[0]
+            clusters = result.clusters
+            char_map = result.char_map
+            chunk_full_text = result.text
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(f"Coref failed for chunk at offset {offset}: {e}")
+            continue
+
+        # Process each cluster in this chunk
+        for cluster in clusters:
+            # Find antecedent (non-pronoun) in this cluster
+            antecedent_text = None
+            for token_start, token_end in cluster:
+                mapping = char_map.get((token_start, token_end))
+                if mapping is None:
+                    continue
+                sent_idx, (char_start, char_end) = mapping
+                span_text = chunk_full_text[char_start:char_end]
+                if span_text.lower() not in PRONOUNS:
+                    if antecedent_text is None or len(span_text) > len(antecedent_text):
+                        antecedent_text = span_text
+
+            if antecedent_text is None:
+                continue
+
+            # Match antecedent to known character
+            ant_key = _normalize_for_matching(antecedent_text, prefixes)
+            target_char = char_lookup.get(ant_key)
+            if target_char is None:
+                continue
+
+            # Add pronoun mentions from this cluster
+            for token_start, token_end in cluster:
+                mapping = char_map.get((token_start, token_end))
+                if mapping is None:
+                    continue
+                sent_idx, (char_start, char_end) = mapping
+                span_text = chunk_full_text[char_start:char_end]
+                if span_text.lower() not in PRONOUNS:
+                    continue
+
+                # Convert to full text coordinates
+                full_char_start = offset + char_start
+                full_char_end = offset + char_end
+                if full_char_end > len(text):
+                    continue
+
+                # Find which paragraph this falls in
+                char_offset = 0
+                para = None
+                for pi, p in enumerate(chapters[ch_idx - 1].paragraphs):
+                    if full_char_start >= char_offset and full_char_start < char_offset + len(p.text):
+                        para = p
+                        break
+                    char_offset += len(p.text) + 2
+
+                if para is None:
+                    # Could not locate paragraph, skip
+                    continue
+
+                mention_start = full_char_start - char_offset
+                mention_end = full_char_end - char_offset
+
+                # Deduplicate by position
+                key = (ch_idx, para.index, mention_start, mention_end)
+                if key in seen_mentions:
+                    continue
+                seen_mentions.add(key)
+
+                new_mentions.append(Mention(
+                    text=span_text,
+                    chapter=ch_idx,
+                    paragraph=para.index,
+                    line_idx=0,
+                    char_start=max(0, mention_start),
+                    char_end=min(len(para.text), mention_end),
+                    is_pronoun=True,
+                    resolved_to=target_char.id,
+                ))
+
+    return new_mentions
+
+
 def _resolve_coreferences(
     chapters: list[Chapter],
     characters: list[Character],
@@ -316,78 +487,88 @@ def _resolve_coreferences(
     for ch_idx, text in chapter_texts.items():
         if not text.strip():
             continue
-        try:
-            preds = coref_model.predict(texts=[text])
-            result = preds[0]
-            clusters = result.clusters
-            char_map = result.char_map  # maps (token_start, token_end) -> (sentence_idx, (char_start, char_end))
-            full_text = result.text
-        except Exception:
-            continue
 
-        for cluster in clusters:
-            # Find antecedent (non-pronoun mention) in cluster
-            antecedent_text = None
-            antecedent_span = None
-            for token_start, token_end in cluster:
-                mapping = char_map.get((token_start, token_end))
-                if mapping is None:
-                    continue
-                sent_idx, (char_start, char_end) = mapping
-                span_text = full_text[char_start:char_end]
-                if span_text.lower() not in PRONOUNS:
-                    if antecedent_text is None or len(span_text) > len(antecedent_text):
-                        antecedent_text = span_text
-                        antecedent_span = (char_start, char_end)
-
-            if antecedent_text is None:
+        # Use chunked processing for long texts
+        if len(text) > _COREF_CHUNK_THRESHOLD:
+            chunked_mentions = _resolve_coreferences_chunked(
+                text, chapters, ch_idx, characters, coref_model, prefixes
+            )
+            new_mentions.extend(chunked_mentions)
+            # Still run single-chunk for any remaining (shouldn't happen but safe)
+            # Fall through to single-chunk processing below
+        else:
+            try:
+                preds = coref_model.predict(texts=[text])
+                result = preds[0]
+                clusters = result.clusters
+                char_map = result.char_map  # maps (token_start, token_end) -> (sentence_idx, (char_start, char_end))
+                full_text = result.text
+            except Exception:
                 continue
 
-            # Match antecedent to known character
-            ant_key = _normalize_for_matching(antecedent_text, prefixes)
-            target_char = None
-            for char in characters:
-                for alias in char.aliases:
-                    if _normalize_for_matching(alias, prefixes) == ant_key:
-                        target_char = char
-                        break
-                if target_char:
-                    break
+            for cluster in clusters:
+                # Find antecedent (non-pronoun mention) in cluster
+                antecedent_text = None
+                antecedent_span = None
+                for token_start, token_end in cluster:
+                    mapping = char_map.get((token_start, token_end))
+                    if mapping is None:
+                        continue
+                    sent_idx, (char_start, char_end) = mapping
+                    span_text = full_text[char_start:char_end]
+                    if span_text.lower() not in PRONOUNS:
+                        if antecedent_text is None or len(span_text) > len(antecedent_text):
+                            antecedent_text = span_text
+                            antecedent_span = (char_start, char_end)
 
-            if target_char is None:
-                continue
-
-            # Add pronoun mentions from this cluster
-            for token_start, token_end in cluster:
-                mapping = char_map.get((token_start, token_end))
-                if mapping is None:
+                if antecedent_text is None:
                     continue
-                sent_idx, (char_start, char_end) = mapping
-                span_text = full_text[char_start:char_end]
-                if span_text.lower() in PRONOUNS:
-                    # Find which paragraph this character offset falls in
-                    char_offset = 0
-                    para_idx = 0
-                    for pi, para in enumerate(chapters[ch_idx - 1].paragraphs):
-                        if char_start >= char_offset and char_start < char_offset + len(para.text):
-                            para_idx = pi
+
+                # Match antecedent to known character
+                ant_key = _normalize_for_matching(antecedent_text, prefixes)
+                target_char = None
+                for char in characters:
+                    for alias in char.aliases:
+                        if _normalize_for_matching(alias, prefixes) == ant_key:
+                            target_char = char
                             break
-                        char_offset += len(para.text) + 2
+                    if target_char:
+                        break
 
-                    para = chapters[ch_idx - 1].paragraphs[para_idx]
-                    mention_start = char_start - char_offset
-                    mention_end = char_end - char_offset
+                if target_char is None:
+                    continue
 
-                    new_mentions.append(Mention(
-                        text=span_text,
-                        chapter=ch_idx,
-                        paragraph=para.index,
-                        line_idx=0,
-                        char_start=max(0, mention_start),
-                        char_end=min(len(para.text), mention_end),
-                        is_pronoun=True,
-                        resolved_to=target_char.id,
-                    ))
+                # Add pronoun mentions from this cluster
+                for token_start, token_end in cluster:
+                    mapping = char_map.get((token_start, token_end))
+                    if mapping is None:
+                        continue
+                    sent_idx, (char_start, char_end) = mapping
+                    span_text = full_text[char_start:char_end]
+                    if span_text.lower() in PRONOUNS:
+                        # Find which paragraph this character offset falls in
+                        char_offset = 0
+                        para_idx = 0
+                        for pi, para in enumerate(chapters[ch_idx - 1].paragraphs):
+                            if char_start >= char_offset and char_start < char_offset + len(para.text):
+                                para_idx = pi
+                                break
+                            char_offset += len(para.text) + 2
+
+                        para = chapters[ch_idx - 1].paragraphs[para_idx]
+                        mention_start = char_start - char_offset
+                        mention_end = char_end - char_offset
+
+                        new_mentions.append(Mention(
+                            text=span_text,
+                            chapter=ch_idx,
+                            paragraph=para.index,
+                            line_idx=0,
+                            char_start=max(0, mention_start),
+                            char_end=min(len(para.text), mention_end),
+                            is_pronoun=True,
+                            resolved_to=target_char.id,
+                        ))
 
     return new_mentions
 
@@ -842,70 +1023,160 @@ def _filter_non_person_characters(
 
 
 # --------------------------------------------------------------------------- #
-# Narrator Detection (New: token-rate + tag-count metrics)
+# Narrator (POV Character) Detection
 # --------------------------------------------------------------------------- #
+
+def _extract_narration_text(chapters: list[Chapter]) -> tuple[str, list[tuple[int, int, int]]]:
+    """
+    Extract all narration text (outside quotes) from chapters.
+    Returns: (concatenated_narration_text, list of (chapter_idx, para_idx, char_count))
+    """
+    narration_parts = []
+    para_info = []  # (chapter_idx, para_idx, char_count_before_this_para)
+    char_count = 0
+
+    for ch in chapters:
+        for para in ch.paragraphs:
+            # Get quote mask for this paragraph
+            mask = build_quote_mask(para.text)
+            # Extract non-quoted text
+            narration_chars = [para.text[i] for i in range(len(para.text)) if not mask[i]]
+            if narration_chars:
+                narration_text = "".join(narration_chars)
+                narration_parts.append(narration_text)
+                para_info.append((ch.index, para.index, char_count))
+                char_count += len(narration_text)
+
+    return "\n\n".join(narration_parts), para_info
+
+
+def _count_fp_paragraphs(narration_text: str) -> tuple[int, int]:
+    """Count narration paragraphs containing first-person pronouns."""
+    import re
+    fp_pattern = re.compile(r'\b(I|me|my|mine|myself|I\'m|I\'d|I\'ll|I\'ve)\b', re.IGNORECASE)
+    paragraphs = narration_text.split("\n\n")
+    total = len([p for p in paragraphs if p.strip()])
+    with_fp = sum(1 for p in paragraphs if p.strip() and fp_pattern.search(p))
+    return with_fp, total
+
+
+def _identify_pov_character(
+    chapters: list[Chapter],
+    characters: list[Character],
+    method: str = "first_person_pronoun",
+    all_mentions: list[Mention] | None = None,
+) -> Optional[str]:
+    """
+    Identify the POV character from mentions in narration.
+    Returns character ID or None.
+    """
+    if not characters:
+        return None
+
+    if method == "first_person_pronoun" and all_mentions:
+        # Count first-person pronoun mentions resolved to each character
+        # The narrator character should have the most "I/me/my" pronouns in narration
+        fp_pronoun_counts: dict[str, int] = {}
+        for m in all_mentions:
+            if m.is_pronoun and m.resolved_to:
+                fp_text = m.text.lower()
+                if fp_text in {"i", "me", "my", "mine", "myself", "i'm", "i'd", "i'll", "i've"}:
+                    fp_pronoun_counts[m.resolved_to] = fp_pronoun_counts.get(m.resolved_to, 0) + 1
+
+        if fp_pronoun_counts:
+            return max(fp_pronoun_counts, key=fp_pronoun_counts.get)
+
+    # Fallback: count narration mentions per character (by name)
+    mention_counts: dict[str, int] = {}
+
+    for ch in chapters:
+        for para in ch.paragraphs:
+            mask = build_quote_mask(para.text)
+            narration_text = "".join(para.text[i] for i in range(len(para.text)) if not mask[i])
+
+            if not narration_text.strip():
+                continue
+
+            for char in characters:
+                for alias in char.aliases:
+                    if alias.lower() in narration_text.lower():
+                        mention_counts[char.id] = mention_counts.get(char.id, 0) + 1
+
+    if not mention_counts:
+        return None
+
+    if method == "most_mentioned":
+        return max(mention_counts, key=mention_counts.get)
+    elif method == "first_mentioned":
+        for ch in chapters:
+            for para in ch.paragraphs:
+                mask = build_quote_mask(para.text)
+                narration_text = "".join(para.text[i] for i in range(len(para.text)) if not mask[i])
+                if not narration_text.strip():
+                    continue
+                for char in characters:
+                    for alias in char.aliases:
+                        if alias.lower() in narration_text.lower():
+                            return char.id
+
+    return None
+
 
 def _detect_narrator(
     chapters: list[Chapter],
     characters: list[Character],
     narrator_cfg: NarratorConfig,
-) -> Optional[Character]:
+    all_mentions: list[Mention] | None = None,
+) -> Optional[str]:
     """
-    Detect first-person narrator using two independent signals:
+    Detect first-person POV character from NARRATION ONLY.
 
-    1. Token-rate: first-person pronouns per 100 tokens outside quotes.
-       Threshold: narrator_cfg.min_rate_per_100 (default 3.0)
+    Analyzes narration text (outside quotes) for:
+    1. First-person pronoun rate per 100 tokens
+    2. Ratio of narration paragraphs containing first-person pronouns
 
-    2. Tag-count: absolute count of "I + speech verb" outside quotes.
-       Threshold: narrator_cfg.min_i_tags (default 5)
+    If thresholds met, identifies the POV character from narration mentions
+    and returns their character ID (to be marked with is_narrator=True).
 
-    Either signal sufficient by default (OR logic).
+    Returns:
+        Character ID of POV character, or None if no narrator detected.
     """
     if not narrator_cfg.enabled:
         return None
 
-    # Collect all text from chapters
-    all_text_parts = []
-    for ch in chapters:
-        for para in ch.paragraphs:
-            all_text_parts.append(para.text)
-    full_text = "\n\n".join(all_text_parts)
-
-    if not full_text.strip():
+    if not characters:
         return None
 
-    # Signal 1: Token-rate metric
-    # Count first-person pronouns outside quotes
-    fp_count = count_first_person_outside_quotes(full_text)
-    # Count total tokens outside quotes
-    total_tokens_outside = count_tokens_outside_quotes(full_text)
+    # Extract narration text only
+    narration_text, _ = _extract_narration_text(chapters)
 
-    rate_per_100 = (fp_count / total_tokens_outside * 100) if total_tokens_outside > 0 else 0.0
-    rate_signal = rate_per_100 >= narrator_cfg.min_rate_per_100
+    if not narration_text.strip():
+        return None
 
-    # Signal 2: Tag-count metric
-    # Count "I + speech verb" patterns outside quotes
-    i_tag_count = count_i_speech_tags_outside_quotes(full_text)
-    tag_signal = i_tag_count >= narrator_cfg.min_i_tags
+    # Signal 1: First-person pronoun rate per 100 tokens in narration
+    fp_count = count_first_person_outside_quotes(narration_text)
+    total_tokens = count_tokens_outside_quotes(narration_text)
+    rate_per_100 = (fp_count / total_tokens * 100) if total_tokens > 0 else 0.0
+    rate_signal = rate_per_100 >= narrator_cfg.min_fp_rate_per_100
+
+    # Signal 2: Ratio of narration paragraphs with first-person pronouns
+    fp_paras, total_paras = _count_fp_paragraphs(narration_text)
+    para_ratio = fp_paras / total_paras if total_paras > 0 else 0.0
+    para_signal = para_ratio >= narrator_cfg.min_fp_paragraph_ratio
 
     # Combine signals
-    if narrator_cfg.either_signal_sufficient:
-        narrator_detected = rate_signal or tag_signal
+    if narrator_cfg.require_both_signals:
+        narrator_detected = rate_signal and para_signal
     else:
-        narrator_detected = rate_signal and tag_signal
+        narrator_detected = rate_signal or para_signal
 
     if not narrator_detected:
         return None
 
-    narrator = Character(
-        id=_stable_id("narrator"),
-        canonical_name="narrator",
-        display_name="Narrator",
-        speaker_label="Narrator",
-        kind="narrator",
-        first_person=True,
-    )
-    return narrator
+    # Identify POV character from narration mentions
+    pov_char_id = _identify_pov_character(chapters, characters, narrator_cfg.pov_identification, all_mentions)
+
+    return pov_char_id
 
 
 # --------------------------------------------------------------------------- #
@@ -991,14 +1262,18 @@ def build_inventory(
     characters = _filter_non_person_characters(characters, prefixes)
 
     # 6. Narrator detection
-    narrator = None
+    narrator_id = None
     if config.narrator.enabled:
-        narrator = _detect_narrator(chapters, characters, config.narrator)
-        if narrator:
-            characters.append(narrator)
+        narrator_id = _detect_narrator(chapters, characters, config.narrator, all_mentions)
+        if narrator_id:
+            # Mark the existing character as narrator
+            for c in characters:
+                if c.id == narrator_id:
+                    c.is_narrator = True
+                    c.first_person = True
+                    break
 
     # 7. Filter by min mentions (but keep narrator even with 0 mentions)
-    narrator_id = narrator.id if narrator else None
     characters = [
         c for c in characters
         if c.mention_count() >= config.min_mentions_for_character or c.id == narrator_id
@@ -1016,7 +1291,7 @@ def build_inventory(
 
     return CharacterInventory(
         characters=characters,
-        narrator_id=narrator.id if narrator else None,
+        narrator_id=narrator_id,
         registry=registry,
         mention_index=mention_index,
     )

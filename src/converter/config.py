@@ -34,14 +34,21 @@ class PreprocessConfig:
 
 @dataclass(frozen=True)
 class NarratorConfig:
-    """Narrator detection configuration (Stage 1)."""
+    """Narrator (POV character) detection configuration (Stage 1).
+
+    Analyzes NARRATION ONLY (text outside quotes) to identify the POV character.
+    Does NOT create a separate narrator entity; marks existing character with
+    is_narrator=True and first_person=True.
+    """
     enabled: bool = True
-    # Token-rate metric: first-person pronouns per 100 tokens outside quotes
-    min_rate_per_100: float = 3.0
-    # Tag-count metric: absolute count of "I + speech verb" outside quotes
-    min_i_tags: int = 5
-    # Either signal sufficient (OR logic)
-    either_signal_sufficient: bool = True
+    # First-person pronoun rate in narration (per 100 tokens outside quotes)
+    min_fp_rate_per_100: float = 3.0
+    # Minimum ratio of narration paragraphs containing first-person pronouns
+    min_fp_paragraph_ratio: float = 0.3
+    # Method to identify POV character from narration mentions
+    pov_identification: Literal["most_mentioned", "first_mentioned"] = "most_mentioned"
+    # Require both signals (AND) or either (OR)
+    require_both_signals: bool = False
 
 
 @dataclass(frozen=True)
@@ -244,9 +251,10 @@ def _build_character_config(cfg: dict) -> CharacterConfig:
     narrator_cfg = cfg.get("narrator", {})
     narrator_config = NarratorConfig(
         enabled=narrator_cfg.get("enabled", True),
-        min_rate_per_100=narrator_cfg.get("min_rate_per_100", 3.0),
-        min_i_tags=narrator_cfg.get("min_i_tags", 5),
-        either_signal_sufficient=narrator_cfg.get("either_signal_sufficient", True),
+        min_fp_rate_per_100=narrator_cfg.get("min_fp_rate_per_100", 3.0),
+        min_fp_paragraph_ratio=narrator_cfg.get("min_fp_paragraph_ratio", 0.3),
+        pov_identification=narrator_cfg.get("pov_identification", "most_mentioned"),
+        require_both_signals=narrator_cfg.get("require_both_signals", False),
     )
 
     # Backward compat: if old flat keys present and narrator not explicitly set, map them
@@ -258,7 +266,7 @@ def _build_character_config(cfg: dict) -> CharacterConfig:
             # No direct mapping; warn if old key used without new config.
             import warnings
             warnings.warn(
-                "narrator_min_consistency is deprecated; use narrator.min_rate_per_100 instead",
+                "narrator_min_consistency is deprecated; use narrator.min_fp_rate_per_100 instead",
                 DeprecationWarning,
                 stacklevel=2,
             )

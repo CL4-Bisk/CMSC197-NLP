@@ -7,7 +7,7 @@
 > Per-stage deep dives: `docs/STAGE_0_PREPROCESS.md` through `docs/STAGE_5_DIALOGUE.md`
 
 ---
-**Validated stages:** 0 (preprocessing), 1 (character inventory), 2 (boundary detection), 3 (cue annotation), 4 (speaker attribution), 5 (dialogue normalization)
+**Validated stages:** 0 (preprocessing), 1 (character inventory), 2 (boundary detection), 3 (cue annotation), 4 (speaker attribution), 5 (dialogue normalization), 6 (emotions)
 
 ---
 
@@ -119,18 +119,23 @@ Out: kind (narration | spoken | thought), is_thought, normalized text (raw_text)
 
 ---
 
-## Stage 6. Emotions: Corpus E
-**Module:** `c6_emotions.py` ❌ **NOT IMPLEMENTED**
+## Stage 6. Emotions: Corpus F
+**Module:** `c6_emotions.py` ✅
 
-In: D lines, using stripped_tag and neighbouring lines as context.
+In: E lines (spoken + thought only; narration skipped).
 Does:
-- ❌ Tag spoken and thought lines only; narration gets none
-- ❌ Use a context-aware model (distilroberta or go_emotions), with lexicon (NRC) only for optional trigger spans
-- ❌ Validate labels against `emotions.yaml`
-- ❌ An empty list means no information; don't emit neutral at score=1.0
+- ✅ Tag spoken and thought lines only; narration gets none
+- ✅ Three backend models:
+  - **NRCLex** (`model: "nrc"`): Word-level lexicon, free trigger spans, no download, fast
+  - **distilroberta** (`model: "distilroberta"`, default): j-hartmann/emotion-english-distilroberta-base, 7 Ekman labels, context-aware
+  - **GoEmotions** (`model: "go_emotions"`): SamLowe/roberta-base-go_emotions, 28→7 mapped labels
+- ✅ Canonical 7 Ekman labels + neutral: `neutral, joy, sadness, anger, fear, surprise, disgust`
+- ✅ Output format: `{label, confidence, source_label, trigger_spans?}` per line
+- ✅ Config: `dominant_top_k` (top-1 by default), `min_words_for_emotion`, `batch_size`, `device`
+- ✅ Validates against `configs/emotions.yaml` (includes Ren'Py sprite map)
 
-Modules: `c6_emotions.py` (rework); distilroberta or go_emotions, and `emotions.yaml` as single source of truth.
-Out: emotions as a list of `{label, confidence, source_label, trigger?}`.
+Modules: `c6_emotions.py`; transformers, nrclex (optional); `emotions.yaml` as single source of truth.
+Out: `DialogueLine.emotions` field (list of predictions).
 
 ---
 
@@ -186,6 +191,7 @@ All stages configured via YAML. Loaded by `config.py` into typed `PipelineConfig
 | `test_3_cues.py` | 25 | Fast (embedding fallback mocked) |
 | `test_4_speakers.py` | 23 | Fast |
 | `test_5_dialogue.py` | 29 | Fast |
+| `test_6_emotions.py` | 16 | 2 `@slow` (require transformers model) |
 
 Run: `pytest tests/convert/ -v` (add `-m slow` for integration tests)
 
@@ -200,7 +206,8 @@ python main.py path/to/novel.txt --stage 1   # Stages 0–1
 python main.py path/to/novel.txt --stage 2   # Stages 0–2
 python main.py path/to/novel.txt --stage 3   # Stages 0–3
 python main.py path/to/novel.txt --stage 4   # Stages 0–4
-python main.py path/to/novel.txt --stage 5   # Stages 0–5 (max validated)
+python main.py path/to/novel.txt --stage 5   # Stages 0–5
+python main.py path/to/novel.txt --stage 6   # Stages 0–6 (max validated)
 ```
 
 ---
@@ -216,11 +223,11 @@ python main.py path/to/novel.txt --stage 5   # Stages 0–5 (max validated)
 | 3 | ✅ Complete | `c3_cues.py` |
 | 4 | ✅ Complete | `c4_speakers.py` |
 | 5 | ✅ Complete | `c5_dialogue.py` |
-| 6 | ❌ Missing | `c6_emotions.py` |
+| 6 | ✅ Complete | `c6_emotions.py` |
 | 7 | ❌ Missing | `c7_segment.py` |
 | 8 | ❌ Missing | `c8_export.py` + `pipeline.py` |
 
-**Validated pipeline: Stages 0–5.** Stages 6–8 need implementation.
+**Validated pipeline: Stages 0–6.** Stages 7–8 need implementation.
 
 ---
 
@@ -293,7 +300,7 @@ python main.py path/to/novel.txt --stage 5   # Stages 0–5 (max validated)
 ### Source Code
 - `src/converter/config.py` — All stage configs (frozen dataclasses)
 - `src/converter/constants.py` — Shared constants (verbs, prefixes, quote pairs, etc.)
-- `src/converter/models.py` — Corpus A/B/C/D/E data classes
+- `src/converter/models.py` — Corpus A/B/C/D/E/F data classes
 - `src/converter/c0_preprocess.py` — Stage 0
 - `src/converter/c0b_clean_names.py` — Stage 0.5 (created, not used in pipeline)
 - `src/converter/c1_inventory.py` — Stage 1
@@ -301,6 +308,7 @@ python main.py path/to/novel.txt --stage 5   # Stages 0–5 (max validated)
 - `src/converter/c3_cues.py` — Stage 3
 - `src/converter/c4_speakers.py` — Stage 4 (renamed from c4_attribution)
 - `src/converter/c5_dialogue.py` — Stage 5
+- `src/converter/c6_emotions.py` — Stage 6 🆕
 
 ### Tests
 - `tests/convert/test_0_preprocess.py` — 45 tests
@@ -309,6 +317,7 @@ python main.py path/to/novel.txt --stage 5   # Stages 0–5 (max validated)
 - `tests/convert/test_3_cues.py` — 25 tests
 - `tests/convert/test_4_speakers.py` — 23 tests
 - `tests/convert/test_5_dialogue.py` — 29 tests
+- `tests/convert/test_6_emotions.py` — 16 tests (2 `@slow` requiring transformers) 🆕
 
 ### Documentation
 - `PIPELINE_STATUS.md` — Implementation tracker (this file)
@@ -319,4 +328,5 @@ python main.py path/to/novel.txt --stage 5   # Stages 0–5 (max validated)
 - `docs/STAGE_3_CUES.md` — Stage 3 details
 - `docs/STAGE_4_SPEAKERS.md` — Stage 4 details
 - `docs/STAGE_5_DIALOGUE.md` — Stage 5 details
+- `docs/STAGE_6_EMOTIONS.md` — Stage 6 details 🆕
 - `README.md` — User-facing documentation

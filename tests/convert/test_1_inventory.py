@@ -10,7 +10,6 @@ from src.converter.c1_inventory import (
     _strip_titles,
     _normalize_for_matching,
     _is_pronoun,
-    _first_person_ratio,
     TITLE_PREFIXES_WITH_PERIODS,
     DEFAULT_ROLE_PATTERNS,
     Mention,
@@ -103,27 +102,6 @@ def test_non_pronouns():
 
 
 # --------------------------------------------------------------------------- #
-# First Person Ratio
-# --------------------------------------------------------------------------- #
-
-def test_first_person_ratio():
-    from src.converter.models import Paragraph
-    paras = [
-        Paragraph(index=1, text="I walked down the path."),
-        Paragraph(index=2, text="My heart raced."),
-        Paragraph(index=3, text="The wind blew."),
-    ]
-    assert _first_person_ratio(paras) == 2/3
-
-def test_first_person_ratio_zero():
-    from src.converter.models import Paragraph
-    paras = [
-        Paragraph(index=1, text="He walked down the path."),
-        Paragraph(index=2, text="The wind blew."),
-    ]
-    assert _first_person_ratio(paras) == 0.0
-
-
 # --------------------------------------------------------------------------- #
 # Config
 # --------------------------------------------------------------------------- #
@@ -280,14 +258,17 @@ def test_narrator_detection_first_person():
     """Test first-person narrator detection."""
     text = (
         "Chapter 1\n\n"
-        "I walked down the path. My heart raced.\n\n"
+        "Lin Feng walked down the path. My heart raced.\n\n"
         "I saw the blade. It gleamed.\n\n"
-        "The wind blew."
+        "The wind blew. I knew my destiny."
     )
-    cfg = CharacterConfig(min_mentions_for_character=1, narrator_min_consistency=0.6)
+    cfg = CharacterConfig(
+        min_mentions_for_character=1,
+        narrator=NarratorConfig(enabled=True, min_fp_rate_per_100=3.0, min_fp_paragraph_ratio=0.3)
+    )
     inventory = run_inventory(text, cfg)
 
-    narrator = next((c for c in inventory.characters if c.kind == "narrator"), None)
+    narrator = next((c for c in inventory.characters if c.is_narrator), None)
     assert narrator is not None
     assert narrator.first_person is True
     assert inventory.narrator_id == narrator.id
@@ -359,51 +340,52 @@ def test_mention_index_sorted():
 
 
 # --------------------------------------------------------------------------- #
-# New Narrator Detection Tests (token-rate + tag-count)
+# New Narrator Detection Tests (FP rate + paragraph ratio)
 # --------------------------------------------------------------------------- #
 
 @pytest.mark.slow
 def test_narrator_token_rate_detects_first_person():
-    """First-person novel: token-rate metric triggers narrator detection."""
-    # ~100 tokens, 6 first-person = 6 per 100 → above 3.0 threshold
+    """First-person novel: FP token-rate metric triggers narrator detection."""
+    # ~100 tokens, 8 first-person = 8 per 100 → above 3.0 threshold
     text = (
         "Chapter 1\n\n"
-        "I walked down the path. My heart raced with anticipation.\n\n"
+        "Lin Feng walked down the path. My heart raced with anticipation.\n\n"
         "I saw the ancient blade on the pedestal. It gleamed in the moonlight.\n\n"
         "My hand reached for it. I felt the power coursing through my veins.\n\n"
-        "The wind whispered my name. I knew my destiny had arrived."
+        "The wind whispered my name. I knew my destiny had arrived.\n\n"
+        "I stood tall. I was ready for the challenge."
     )
     cfg = CharacterConfig(
         min_mentions_for_character=1,
-        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+        narrator=NarratorConfig(enabled=True, min_fp_rate_per_100=3.0, min_fp_paragraph_ratio=0.3)
     )
     inventory = run_inventory(text, cfg)
 
-    narrator = next((c for c in inventory.characters if c.kind == "narrator"), None)
+    narrator = next((c for c in inventory.characters if c.is_narrator), None)
     assert narrator is not None, "First-person token rate should trigger narrator detection"
     assert narrator.first_person is True
 
 
 @pytest.mark.slow
-def test_narrator_tag_count_detects_first_person():
-    """First-person novel: tag-count metric triggers narrator detection."""
-    # Fewer tokens but 5+ "I + verb" tags
+def test_narrator_paragraph_ratio_detects_first_person():
+    """First-person novel: paragraph-ratio metric triggers narrator detection."""
+    # High ratio of narration paragraphs with first-person pronouns
     text = (
         "Chapter 1\n\n"
-        "I walked down the path. \"I will win,\" I said.\n\n"
-        "I saw the blade. \"I must take it,\" I whispered.\n\n"
-        "I reached out. \"I claim this,\" I declared.\n\n"
-        "The wind blew. \"I am ready,\" I shouted.\n\n"
-        "I smiled. \"I have won,\" I thought."
+        "Lin Feng walked down the path. My heart raced.\n\n"
+        "I saw the blade. I knew what to do.\n\n"
+        "I reached out. I felt the power.\n\n"
+        "The wind blew. I was ready.\n\n"
+        "I smiled. I had won."
     )
     cfg = CharacterConfig(
         min_mentions_for_character=1,
-        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+        narrator=NarratorConfig(enabled=True, min_fp_rate_per_100=3.0, min_fp_paragraph_ratio=0.3)
     )
     inventory = run_inventory(text, cfg)
 
-    narrator = next((c for c in inventory.characters if c.kind == "narrator"), None)
-    assert narrator is not None, "Tag count should trigger narrator detection"
+    narrator = next((c for c in inventory.characters if c.is_narrator), None)
+    assert narrator is not None, "Paragraph ratio should trigger narrator detection"
     assert narrator.first_person is True
 
 
@@ -421,11 +403,11 @@ def test_narrator_not_triggered_by_quoted_i():
     )
     cfg = CharacterConfig(
         min_mentions_for_character=1,
-        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+        narrator=NarratorConfig(enabled=True, min_fp_rate_per_100=3.0, min_fp_paragraph_ratio=0.3)
     )
     inventory = run_inventory(text, cfg)
 
-    narrator = next((c for c in inventory.characters if c.kind == "narrator"), None)
+    narrator = next((c for c in inventory.characters if c.is_narrator), None)
     assert narrator is None, "Quoted 'I' should not trigger narrator detection"
 
 
@@ -441,28 +423,28 @@ def test_chapter_i_heading_no_mention():
     cfg = CharacterConfig(min_mentions_for_character=1)
     inventory = run_inventory(text, cfg)
 
-    narrator = next((c for c in inventory.characters if c.kind == "narrator"), None)
+    narrator = next((c for c in inventory.characters if c.is_narrator), None)
     assert narrator is None, "Chapter I should not be mistaken for first-person"
 
 
 @pytest.mark.slow
 def test_narrator_detected_with_either_signal():
-    """Either token-rate OR tag-count should trigger narrator (OR logic)."""
-    # Low token rate but high tag count
+    """Either token-rate OR paragraph-ratio should trigger narrator (OR logic)."""
+    # High tag count in narration, with named character
     text = (
         "Chapter 1\n\n"
-        "The path stretched ahead. \"I will win,\" I said.\n\n"
-        "The blade waited. \"I must take it,\" I whispered.\n\n"
-        "I reached. \"I claim this,\" I declared.\n\n"
-        "The wind rose. \"I am ready,\" I shouted."
+        "Lin Feng walked. My heart raced. I felt ready.\n\n"
+        "The path stretched ahead. \"I will win,\" Lin Feng said.\n\n"
+        "The blade waited. I must take it.\n\n"
+        "The wind rose. I am ready."
     )
     cfg = CharacterConfig(
         min_mentions_for_character=1,
-        narrator=NarratorConfig(enabled=True, min_rate_per_100=10.0, min_i_tags=3)
+        narrator=NarratorConfig(enabled=True, min_fp_rate_per_100=10.0, min_fp_paragraph_ratio=0.3, require_both_signals=False)
     )
     inventory = run_inventory(text, cfg)
 
-    narrator = next((c for c in inventory.characters if c.kind == "narrator"), None)
+    narrator = next((c for c in inventory.characters if c.is_narrator), None)
     assert narrator is not None, "Either signal should suffice with OR logic"
 
 

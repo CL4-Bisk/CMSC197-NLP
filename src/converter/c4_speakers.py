@@ -57,17 +57,6 @@ def _extract_speaker_from_tag(text: str, characters: list[Character], last_speak
     text = text.strip()
     text_lower = text.lower()
 
-    # Check for first-person narrator tags: "I said", "I asked", "I thought", "I muttered", etc.
-    # Uses the shared attribution verb regex so it covers all verbs (snorted, muttered, etc.)
-    i_pattern = re.compile(r'^I\s+(?:' + _ATTRIBUTION_VERB_REGEX + r')\b', re.IGNORECASE)
-    if i_pattern.search(text):
-        # Find narrator character
-        for c in characters:
-            if c.kind == "narrator":
-                return c.id
-        # If no narrator character exists, fall through (will become UNKNOWN)
-        # but log a warning (handled in caller)
-
     # First check for pronoun-based tags (he said, she said, they said)
     pronoun_pattern = re.compile(r'^(he|she|they)\s+(?:' + _ATTRIBUTION_VERB_REGEX + r')\b', re.IGNORECASE)
     pronoun_match = pronoun_pattern.search(text)
@@ -172,11 +161,6 @@ def assign_speakers(
     attributed: list[AttributedLine] = []
     last_speakers: list[str] = []  # For alternation heuristic
 
-    # Track "I"-tag warnings
-    narrator_exists = any(c.kind == "narrator" for c in characters)
-    i_tag_count = 0
-    i_tag_no_narrator_warned = False
-
     for i, cl in enumerate(cued_lines):
         # Only process dialogue lines
         if cl.raw_line.quoted and not cl.raw_line.scare_quote:
@@ -188,21 +172,6 @@ def assign_speakers(
             if cl.raw_line.group_id is not None and cl.raw_line.tag_of is not None:
                 tag_line = cued_lines[cl.raw_line.tag_of]
                 tag_text = tag_line.raw_line.text.strip()
-
-                # Check for "I" tags that would map to narrator
-                i_tag_match = re.search(r'^I\s+(?:' + _ATTRIBUTION_VERB_REGEX + r')\b', tag_text, re.IGNORECASE)
-                if i_tag_match:
-                    i_tag_count += 1
-                    narrator_exists = any(c.kind == "narrator" for c in characters)
-                    if not narrator_exists and not i_tag_no_narrator_warned:
-                        import warnings
-                        warnings.warn(
-                            f"Found 'I + speech verb' attribution tag ({i_tag_count} total) but no narrator character detected. "
-                            f"These will be marked UNKNOWN. Consider enabling narrator detection in Stage 1.",
-                            UserWarning,
-                            stacklevel=2
-                        )
-                        i_tag_no_narrator_warned = True
 
                 speaker_id = _extract_speaker_from_tag(tag_text, characters, last_speakers)
                 if speaker_id:

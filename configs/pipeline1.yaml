@@ -16,10 +16,11 @@ characters:
   fuzzy_threshold: 85
   min_mentions_for_character: 2
   narrator:
-    either_signal_sufficient: true
     enabled: true
-    min_i_tags: 5
-    min_rate_per_100: 3.0
+    min_fp_rate_per_100: 3.0
+    min_fp_paragraph_ratio: 0.3
+    pov_identification: first_person_pronoun
+    require_both_signals: false
   narrator_detection: true
   narrator_min_consistency: 0.8
   ner_model: spacy_trf

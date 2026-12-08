@@ -81,9 +81,10 @@ class Character:
     display_name: str                          # For UI: "Lin Feng" or "???"
     speaker_label: str                         # For script: "Lin Feng" / "???" / "the elder"
     aliases: list[str] = field(default_factory=list)  # Surface forms only (no pronouns)
-    kind: str = "named"                        # "named" | "role" | "narrator"
+    kind: str = "named"                        # "named" | "role"  (narrator is a role, not a kind)
     mentions: list[Mention] = field(default_factory=list)
-    first_person: bool = False                 # True for "I" narrator
+    first_person: bool = False                 # True if character uses "I/me/my" in narration
+    is_narrator: bool = False                  # True if character is the POV narrator
 
     def add_mention(self, mention: Mention) -> None:
         self.mentions.append(mention)

@@ -231,10 +231,10 @@ def annotate_cues(
     """Stage 3: Annotate RawLines with mentions, location, time, and POV cues."""
     config = config or CuesConfig()
 
-    # Find narrator if exists
+    # Find narrator if exists (marked with is_narrator=True)
     narrator_id = None
     for c in inventory.characters:
-        if c.kind == "narrator":
+        if c.is_narrator:
             narrator_id = c.id
             break
 

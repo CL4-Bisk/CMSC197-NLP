@@ -242,6 +242,7 @@ def _serialize_inventory(inventory: CharacterInventory) -> dict:
                 "aliases": c.aliases,
                 "mentions": c.mention_count(),
                 "first_person": c.first_person,
+                "is_narrator": c.is_narrator,
             }
             for c in inventory.characters
         ],

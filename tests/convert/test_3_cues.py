@@ -14,7 +14,7 @@ from src.converter.c3_cues import (
 )
 from src.converter.constants import SETTING_KEYWORDS, TIME_PHRASES
 from src.converter.models import TimeOfDay
-from src.converter.config import load_config
+from src.converter.config import load_config, NarratorConfig
 
 
 def run_full_pipeline(text: str) -> tuple:
@@ -363,25 +363,26 @@ def test_cues_no_characters():
 @pytest.mark.slow
 def test_first_person_narrator_pov_on_unquoted_lines():
     """First-person narrator: unquoted lines get POV = narrator_id."""
+    # Need named character for NER + enough first-person content for thresholds
     text = (
         "Chapter 1\n\n"
-        "I walked down the path. My heart raced.\n\n"
-        "\"I will win,\" I said.\n\n"
-        "The wind blew cold against my face.\n\n"
-        "\"You cannot stop me,\" the elder replied."
+        "Lin Feng walked down the path. My heart raced as I felt the cold wind.\n\n"
+        "I looked at the horizon. I knew what I had to do.\n\n"
+        "The sun rose over the mountains. I stood tall and waited.\n\n"
+        "\"You cannot stop me,\" the elder replied. I did not move."
     )
     prep = preprocess(text, is_text=True)
     inv = build_inventory(prep, CharacterConfig(
         min_mentions_for_character=1,
-        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+        narrator=NarratorConfig(enabled=True, min_fp_rate_per_100=3.0, min_fp_paragraph_ratio=0.3)
     ))
     beats = split_boundary(prep)
     cfg = load_config("configs/pipeline1.yaml")
     cues = annotate_cues(beats, inv, cfg.cues)
 
-    # Find narrator
-    narrator_id = next((c.id for c in inv.characters if c.kind == "narrator"), None)
-    assert narrator_id is not None
+    # Find narrator (now marked with is_narrator=True)
+    narrator_id = next((c.id for c in inv.characters if c.is_narrator), None)
+    assert narrator_id is not None, "Narrator should be detected"
 
     # Unquoted narration lines should have pov_character = narrator_id
     for cue in cues:
@@ -395,22 +396,22 @@ def test_first_person_narrator_pov_survives_scene_break():
     """First-person narrator POV persists across scene breaks."""
     text = (
         "Chapter 1\n\n"
-        "I walked down the path. My heart raced.\n\n"
+        "Lin Feng walked down the path. My heart raced. I felt the wind.\n\n"
         "***\n\n"
-        "I stood in the courtyard. The wind blew.\n\n"
+        "I stood in the courtyard. The wind blew against my face.\n\n"
         "***\n\n"
-        "I drew my sword."
+        "I drew my sword. I was ready for battle."
     )
     prep = preprocess(text, is_text=True)
     inv = build_inventory(prep, CharacterConfig(
         min_mentions_for_character=1,
-        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+        narrator=NarratorConfig(enabled=True, min_fp_rate_per_100=3.0, min_fp_paragraph_ratio=0.3)
     ))
     beats = split_boundary(prep)
     cfg = load_config("configs/pipeline1.yaml")
     cues = annotate_cues(beats, inv, cfg.cues)
 
-    narrator_id = next((c.id for c in inv.characters if c.kind == "narrator"), None)
+    narrator_id = next((c.id for c in inv.characters if c.is_narrator), None)
     assert narrator_id is not None
 
     # All unquoted lines should have narrator POV, even after scene breaks
@@ -431,14 +432,14 @@ def test_third_person_no_narrator_pov():
     prep = preprocess(text, is_text=True)
     inv = build_inventory(prep, CharacterConfig(
         min_mentions_for_character=1,
-        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+        narrator=NarratorConfig(enabled=True, min_fp_rate_per_100=3.0, min_fp_paragraph_ratio=0.3)
     ))
     beats = split_boundary(prep)
     cfg = load_config("configs/pipeline1.yaml")
     cues = annotate_cues(beats, inv, cfg.cues)
 
-    # No narrator should be detected
-    narrator_exists = any(c.kind == "narrator" for c in inv.characters)
+    # No narrator should be detected (third-person has low FP rate)
+    narrator_exists = any(c.is_narrator for c in inv.characters)
     assert not narrator_exists
 
     # POV should not be forced to a narrator
@@ -458,14 +459,14 @@ def test_quoted_i_not_linked_to_narrator():
     prep = preprocess(text, is_text=True)
     inv = build_inventory(prep, CharacterConfig(
         min_mentions_for_character=1,
-        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+        narrator=NarratorConfig(enabled=True, min_fp_rate_per_100=3.0, min_fp_paragraph_ratio=0.3)
     ))
     beats = split_boundary(prep)
     cfg = load_config("configs/pipeline1.yaml")
     cues = annotate_cues(beats, inv, cfg.cues)
 
     # Check that no mention with text="I" is linked to a narrator
-    narrator_id = next((c.id for c in inv.characters if c.kind == "narrator"), None)
+    narrator_id = next((c.id for c in inv.characters if c.is_narrator), None)
     for cue in cues:
         for mention in cue.mentions:
             if mention.text.strip() == "I" and narrator_id:
@@ -478,19 +479,19 @@ def test_unquoted_i_forms_link_to_narrator():
     """Unquoted 'I', 'I'm', 'I'd', 'I'll', 'I've' link to narrator."""
     text = (
         "Chapter 1\n\n"
-        "I walked down the path. I'm ready for this.\n\n"
-        "I'd do it again. I'll never forget. I've seen it all."
+        "Lin Feng walked down the path. My heart raced. I'm ready for this.\n\n"
+        "I looked ahead. I'd do it again. I'll never forget. I've seen it all."
     )
     prep = preprocess(text, is_text=True)
     inv = build_inventory(prep, CharacterConfig(
         min_mentions_for_character=1,
-        narrator=NarratorConfig(enabled=True, min_rate_per_100=3.0, min_i_tags=5)
+        narrator=NarratorConfig(enabled=True, min_fp_rate_per_100=3.0, min_fp_paragraph_ratio=0.3)
     ))
     beats = split_boundary(prep)
     cfg = load_config("configs/pipeline1.yaml")
     cues = annotate_cues(beats, inv, cfg.cues)
 
-    narrator_id = next((c.id for c in inv.characters if c.kind == "narrator"), None)
+    narrator_id = next((c.id for c in inv.characters if c.is_narrator), None)
     assert narrator_id is not None
 
     # Count pronoun mentions linked to narrator
