@@ -1,0 +1,158 @@
+# Lightweight config for testing and machines without GPU/transformers
+# Uses only core dependencies (no torch, transformers, fastcoref, sentence-transformers)
+# Usage: python main.py <source> --stage 7 --config configs/pipeline1_light.yaml
+
+preprocess:
+  single_newline_paragraphs: false
+  drop_noise: true
+  extra_noise_patterns: []
+
+characters:
+  ner_model: spacy_sm
+  coref_model: none
+  fuzzy_threshold: 85
+  min_mentions_for_character: 2
+  title_prefixes:
+    - young master
+    - senior brother
+    - junior brother
+    - senior sister
+    - junior sister
+    - sect master
+    - patriarch
+    - matriarch
+    - daoist master
+    - senior
+    - elder
+    - master
+    - lord
+    - lady
+    - prince
+    - princess
+    - emperor
+    - empress
+    - general
+    - commander
+    - ancestor
+    - daoist
+    - venerable
+    - reverend
+    - sage
+    - immortal
+    - cultivator
+    - brother
+    - sister
+    - uncle
+    - aunt
+    - grandfather
+    - grandmother
+    - father
+    - mother
+    - son
+    - daughter
+    - cousin
+    - mr
+    - mrs
+    - ms
+    - dr
+    - prof
+    - sir
+    - madam
+  narrator:
+    enabled: true
+    min_fp_rate_per_100: 3.0
+    min_fp_paragraph_ratio: 0.3
+    pov_identification: first_person_pronoun
+    require_both_signals: true
+  narrator_detection: true
+  narrator_min_consistency: 0.8
+
+boundary:
+  sentence_splitter: spacy
+  quote_pairs:
+    '"': '"'
+    "\xAB": "\xBB"
+    "“": "”"
+    "‹": "›"
+    "「": "」"
+    "『": "』"
+  scare_quote_max_tag_distance: 200
+  scare_quote_threshold: 4
+  custom_attribution_verbs: []
+  max_attribution_distance: 200
+
+cues:
+  mention_linking:
+    context_weights:
+      quoted_dialogue: 10
+      italic_thought: 8
+      narration: 3
+      scare_quote: -5
+      near_attribution_tag: 5
+    min_match_score: 3
+  pov:
+    first_person_narrator: true
+    track_dialogue_speaker: true
+    track_explicit: true
+  setting:
+    method: rules
+    keyword_dict_path: auto
+    embedding_threshold: 0.65
+    inherit: true
+    reset_on_scene_break: true
+  time:
+    method: rules
+    inherit: true
+    reset_on_scene_break: true
+
+dialogue:
+  classifier: rules
+  confidence_threshold: 0.7
+  device: cpu
+  batch_size: 16
+  llm_fallback: false
+  llm_model: gpt-4o-mini
+  llm_confidence_threshold: 0.7
+  merge_adjacent_same_speaker: true
+  thought_min_words: 3
+
+emotions:
+  model: nrc
+  return_spans: true
+  min_words_for_emotion: 1
+  dominant_top_k: 1
+  device: cpu
+  batch_size: 16
+
+segment:
+  scene_break_boundary: true
+  chapter_boundary: true
+  location_change_boundary: true
+  time_change_boundary: false
+  pov_change_boundary: false
+  character_presence_change: false
+  presence_window: 5
+  presence_jaccard_threshold: 0.3
+  use_embeddings: false
+  embedding_threshold: 0.65
+  embedding_model: all-MiniLM-L6-v2
+  min_segment_lines: 3
+  event_grouping: chapter
+  max_gap_lines: 50
+
+speaker:
+  attribution_window: 3
+  use_alternation: true
+  min_confidence: 0.7
+  llm_fallback: false
+  llm_model: gpt-4o-mini
+  llm_confidence_threshold: 0.7
+
+exporter:
+  format: json
+  output_dir: data/output
+  dialogue_box_limit: 280
+  auto_split_long_lines: true
+  include_source_refs: true
+  include_emotions: true
+  include_stats: true
