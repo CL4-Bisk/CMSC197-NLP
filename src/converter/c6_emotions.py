@@ -11,13 +11,10 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Literal, Optional
-
-import yaml
 
 from src.converter.config import EmotionConfig
-from src.converter.models import AttributedLine, DialogueLine
+from src.converter.constants import DEFAULT_CANONICAL_EMOTIONS
+from src.converter.models import DialogueLine
 
 logger = logging.getLogger(__name__)
 
@@ -26,15 +23,7 @@ logger = logging.getLogger(__name__)
 # Canonical Emotion Labels (from emotions.yaml)
 # --------------------------------------------------------------------------- #
 
-CANONICAL_EMOTIONS: tuple[str, ...] = (
-    "neutral",
-    "joy",
-    "sadness",
-    "anger",
-    "fear",
-    "surprise",
-    "disgust",
-)
+CANONICAL_EMOTIONS: tuple[str, ...] = tuple(sorted(DEFAULT_CANONICAL_EMOTIONS))
 
 # j-hartmann/emotion-english-distilroberta-base outputs these 7 labels
 # They already match canonical (model was trained on Ekman)
@@ -73,7 +62,7 @@ class EmotionPrediction:
     label: str                # canonical label (neutral, joy, sadness, anger, fear, surprise, disgust)
     confidence: float         # 0.0 - 1.0
     source_label: str         # original model label
-    trigger_spans: Optional[list[tuple[int, int]]] = None  # (start_char, end_char) in line text
+    trigger_spans: list[tuple[int, int]] | None = None  # (start_char, end_char) in line text
 
 
 @dataclass
@@ -136,7 +125,7 @@ class NRCModel(EmotionModel):
         except ImportError:
             raise RuntimeError(
                 "NRCLex not installed. Run: pip install nrclex"
-            )
+            ) from None
 
         results = []
 
@@ -182,16 +171,12 @@ class NRCModel(EmotionModel):
     def _find_word_spans(self, text: str, emotion: str, nrc_obj) -> list[tuple[int, int]]:
         """Find character spans of words that trigger the given emotion."""
         spans = []
-        try:
-            # NRCLex has affect_dict with word -> list of emotions
-            affect_dict = nrc_obj.affect_dict
-            words = re.finditer(r'\b\w+\b', text.lower())
-            for match in words:
-                word = match.group()
-                if word in affect_dict and emotion in affect_dict[word]:
-                    spans.append((match.start(), match.end()))
-        except Exception:
-            pass
+        # Match against original text so lowercasing cannot shift Unicode offsets.
+        affect_dict = nrc_obj.affect_dict
+        for match in re.finditer(r"\b\w+\b", text, flags=re.IGNORECASE):
+            word = match.group().lower()
+            if word in affect_dict and emotion in affect_dict[word]:
+                spans.append((match.start(), match.end()))
         return spans
 
 
@@ -228,7 +213,7 @@ class TransformersModel(EmotionModel):
             batch = texts[i:i + self.batch_size]
             batch_results = pipe(batch)
 
-            for text, preds in zip(batch, batch_results):
+            for text, preds in zip(batch, batch_results, strict=True):
                 if not text.strip():
                     results.append([])
                     continue
@@ -320,7 +305,7 @@ class GoEmotionsModel(EmotionModel):
             batch = texts[i:i + self.batch_size]
             batch_results = pipe(batch)
 
-            for text, preds in zip(batch, batch_results):
+            for text, preds in zip(batch, batch_results, strict=True):
                 if not text.strip():
                     results.append([])
                     continue
@@ -424,7 +409,7 @@ def run_emotions(
         model.release()
 
     # Attach predictions to lines
-    for (idx, dl), preds in zip(target_lines, predictions):
+    for (_, dl), preds in zip(target_lines, predictions, strict=True):
         if preds:
             top_k = preds[:config.dominant_top_k]
             dl.emotions = [
@@ -455,13 +440,14 @@ def run_emotions(
 
 if __name__ == "__main__":
     import sys
+
     from src.converter.c0_preprocess import preprocess
-    from src.converter.c1_inventory import build_inventory, CharacterConfig
-    from src.converter.c2_boundary import split_boundary, BoundaryConfig
-    from src.converter.c3_cues import annotate_cues, CuesConfig
-    from src.converter.c4_speakers import assign_speakers, SpeakerConfig
-    from src.converter.c5_dialogue import attributed_to_dialogue, DialogueConfig
-    from src.converter.config import load_config, PipelineConfig
+    from src.converter.c1_inventory import build_inventory
+    from src.converter.c2_boundary import BoundaryConfig, split_boundary
+    from src.converter.c3_cues import CuesConfig, annotate_cues
+    from src.converter.c4_speakers import SpeakerConfig, assign_speakers
+    from src.converter.c5_dialogue import attributed_to_dialogue
+    from src.converter.config import load_config
 
     if len(sys.argv) < 2:
         print("Usage: python -m src.converter.c6_emotions <source>")

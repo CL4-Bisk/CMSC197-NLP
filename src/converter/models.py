@@ -144,7 +144,7 @@ class AttributedLine:
     cued_line: CuedLine
     speaker_id: Optional[str] = None
     speaker_conf: float = 0.0
-    speaker_method: Optional[str] = None  # "tag" | "coref" | "nearest" | "alternation" | "llm"
+    speaker_method: Optional[str] = None  # "tag" | "coref_tag" | "nearest" | "alternation" | "llm"
 
 
 @dataclass
