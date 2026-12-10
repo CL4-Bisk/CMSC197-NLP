@@ -375,25 +375,34 @@ segmenter:
 
 ## Evaluation Framework
 
-Compare Pipeline 1 output (predicted) against Pipeline 2 output (ground truth).
+Compare predicted VNScript JSON against an independently verified reference JSON
+covering the same story passage. Either pipeline's output can be evaluated.
+Pipeline 2 output must be checked against its raw script before use as a reference.
 
 ```bash
 # Run evaluation
-python main.py --eval path/to/pipeline1_output.json path/to/pipeline2_output.json
+python main.py --eval path/to/predicted.json path/to/reference.json -o evaluation.json
 
 # With custom weights
 python main.py --eval pred.json truth.json --weights events=0.3,speakers=0.3,lines=0.2,emotions=0.2
 ```
 
-**Alignment:** Needleman-Wunsch algorithm with fuzzy line matching (character + text similarity).
+**Alignment:** Text-only Needleman-Wunsch alignment with fuzzy matching and bounded
+1:N / N:1 line groups. Labels and speakers are excluded from alignment decisions.
 
-**Metrics (weighted):**
-- **Events** (0.3): Event boundary accuracy, scenario grouping
-- **Speakers** (0.3): Character attribution precision/recall
-- **Lines** (0.2): Line-type classification (narration/dialogue/monologue)
-- **Emotions** (0.2): Emotion label + trigger span overlap
+**Report:** Normalized word coverage, character identity mapping, token-weighted
+line-type confusion/F1, speaker accuracy and recovery, emotion F1 on annotated
+reference tokens, event/scenario boundary F1, integrity issues, and source-aware
+alignment/error records. Undefined scores are `null`. Trigger-span accuracy and
+emotion confidence are not scored.
 
-Output: JSON report with per-event scores, confusion matrices, and aggregate F1.
+The optional aggregate uses events=.3, speakers=.3, lines=.2, emotions=.2 and
+renormalizes across available components. It is a weighted component score, not
+an aggregate F1. Always inspect coverage, supports and effective weights alongside it.
+Evaluation needs no converter models or model downloads.
+
+See [docs/EVALUATION.md](docs/EVALUATION.md) for metric definitions, annotations,
+CLI options, resource limits and a complete reference workflow.
 
 ## Emotion System
 

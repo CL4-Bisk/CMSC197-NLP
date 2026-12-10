@@ -16,20 +16,19 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import yaml
 
-from src.converter.preprocess import preprocess, PreprocessConfig
-from src.converter.classifier import classify_lines, ClassifierConfig, ClassifierModel
-from src.converter.characters import (
-    extract_characters,
-    CharacterConfig,
-    to_character_entries,
-)
-from src.converter.emotions import tag_emotions, EmotionConfig
-from src.converter.segmenter import segment_events, SegmenterConfig
-from src.converter.utils import split_long_dialogue_lines, validate_dialogue_box_limits
+from src.eval.cli import add_evaluation_arguments, evaluate_from_args
 from src.extractor.renpy_parser import extract_vnscript
+
+if TYPE_CHECKING:
+    from src.converter.preprocess import PreprocessConfig
+    from src.converter.classifier import ClassifierConfig
+    from src.converter.characters import CharacterConfig
+    from src.converter.emotions import EmotionConfig
+    from src.converter.segmenter import SegmenterConfig
 from src.schema import (
     VNScript,
     ScriptMeta,
@@ -52,6 +51,8 @@ def load_config(config_path: str | Path) -> dict:
 
 
 def build_preprocess_config(cfg: dict) -> PreprocessConfig:
+    from src.converter.preprocess import PreprocessConfig
+
     pcfg = cfg.get("preprocess", {})
     return PreprocessConfig(
         single_newline_paragraphs=pcfg.get("single_newline_paragraphs", False),
@@ -61,6 +62,8 @@ def build_preprocess_config(cfg: dict) -> PreprocessConfig:
 
 
 def build_classifier_config(cfg: dict) -> ClassifierConfig:
+    from src.converter.classifier import ClassifierConfig, ClassifierModel
+
     ccfg = cfg.get("classifier", {})
     model_str = ccfg.get("model", "rules")
     model = ClassifierModel.RULES if model_str == "rules" else ClassifierModel.BART_ZEROSHOT
@@ -73,6 +76,8 @@ def build_classifier_config(cfg: dict) -> ClassifierConfig:
 
 
 def build_character_config(cfg: dict) -> CharacterConfig:
+    from src.converter.characters import CharacterConfig
+
     chcfg = cfg.get("characters", {})
     return CharacterConfig(
         ner_model=chcfg.get("ner_model", "spacy_sm"),
@@ -85,6 +90,8 @@ def build_character_config(cfg: dict) -> CharacterConfig:
 
 
 def build_emotion_config(cfg: dict) -> EmotionConfig:
+    from src.converter.emotions import EmotionConfig
+
     ecfg = cfg.get("emotions", {})
     model_str = ecfg.get("model", "nrc")
     return EmotionConfig(
@@ -98,6 +105,8 @@ def build_emotion_config(cfg: dict) -> EmotionConfig:
 
 
 def build_segmenter_config(cfg: dict) -> SegmenterConfig:
+    from src.converter.segmenter import SegmenterConfig
+
     scfg = cfg.get("segmenter", {})
     return SegmenterConfig(
         method=scfg.get("method", "embedding"),
@@ -118,6 +127,8 @@ def convert_to_vnscript_from_events(
     source_path: str,
 ) -> VNScript:
     """Convert segmented PlotEvents to VNScript."""
+    from src.converter.characters import to_character_entries
+
     char_entries = to_character_entries(characters)
 
     # Build metadata
@@ -165,12 +176,13 @@ def main():
     parser = argparse.ArgumentParser(description="Web Novel converter and Ren'Py extractor")
     parser.add_argument(
         "source",
+        nargs="?",
         help="Path to novel or Ren'Py source; use --is-text for raw Pipeline 1 text",
     )
     parser.add_argument(
         "--pipeline",
         choices=("1", "2"),
-        default="1",
+        default=None,
         help="Pipeline to run: 1 converts a web novel; 2 extracts a Ren'Py script",
     )
     parser.add_argument(
@@ -180,7 +192,22 @@ def main():
     )
     parser.add_argument("--config", default="configs/pipeline1.yaml", help="Config YAML path")
     parser.add_argument("--is-text", action="store_true", help="Treat source as raw text, not file path")
+    add_evaluation_arguments(parser)
     args = parser.parse_args()
+
+    if args.eval:
+        if args.source is not None or args.pipeline is not None or args.is_text or args.config != "configs/pipeline1.yaml":
+            parser.error("--eval cannot be combined with a source, --pipeline, --is-text or --config")
+        try:
+            evaluate_from_args(args)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        return
+    if any(getattr(args, option) is not None for option in (
+            "weights", "min_similarity", "max_group", "max_cells", "character_map", "known_empty_emotions")):
+        parser.error("evaluation options require --eval PREDICTED REFERENCE")
+    if args.source is None:
+        parser.error("source is required unless --eval PREDICTED REFERENCE is used")
 
     if args.pipeline == "2":
         if args.is_text:
@@ -239,6 +266,14 @@ def main():
         )
         write_vnscript(script, args.output)
         return
+
+    # Converter dependencies are loaded only for Pipeline 1, never for evaluation.
+    from src.converter.preprocess import preprocess
+    from src.converter.classifier import classify_lines
+    from src.converter.characters import extract_characters, to_character_entries
+    from src.converter.emotions import tag_emotions
+    from src.converter.segmenter import segment_events
+    from src.converter.utils import validate_dialogue_box_limits
 
     # Load config
     config = load_config(args.config)
