@@ -57,6 +57,12 @@ _NOISE_PATTERNS = [
     r"^(?:translator|editor|proofread(?:er)?|source|original author)\s*[:：]",
     r"^(?:translated|edited|proofread|proofreaded) by\b",
     r"^(?:previous|prev|next)\s+chapter\b",
+    r"^next:\s+immemorial$",
+    r"^tap again to scroll to the top!?$",
+    r"^by qntm$",
+    r"^all by qntm[.!]?$",
+    r"^redesign$",
+    r"^redesign legacy$",
     r"^\W*(?:prev(?:ious)?|next|index|toc|table of contents)\W*(?:\|\W*(?:prev(?:ious)?|next|index|toc|table of contents)\W*)*$",
     r"^(?:copyright\b|©)",
 ]
@@ -381,6 +387,12 @@ def clean_and_split_chapters(text: str, cfg: PreprocessConfig | None = None) -> 
 
         is_md_heading = block.lstrip().startswith("#")
         para = _collapse(_strip_markdown(block))
+        para = re.sub(
+            r"^(\*[^*]+\*|SCP-\d+)\s+by qntm[.!]?$",
+            r"\1",
+            para,
+            flags=re.I,
+        )
 
         if cfg.drop_noise:
             para = _collapse(_INLINE_NOTE_RE.sub(" ", para))

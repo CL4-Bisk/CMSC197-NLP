@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import replace
-from typing import Optional
 
 from src.converter.config import DialogueConfig
 from src.converter.models import (
@@ -123,7 +122,7 @@ def _merge_subgroup(
     }
 
     # Dialogue lines = those whose abs_idx NOT in tag_indices
-    dialogue_pairs = [(i, l) for i, l in subgroup if i not in tag_indices]
+    dialogue_pairs = [(i, line) for i, line in subgroup if i not in tag_indices]
 
     if not dialogue_pairs:
         # Edge case: group only contains tag line(s) — return empty
@@ -272,12 +271,21 @@ def merge_adjacent_same_speaker(
                 # Check merge conditions
                 if (next_line.kind == "spoken" and
                     next_line.attributed_line.cued_line.raw_line.quoted and
+                    current.attributed_line.speaker_method == "tag" and
+                    next_line.attributed_line.speaker_method == "tag" and
                     next_line.attributed_line.speaker_id == current.attributed_line.speaker_id):
 
                     # Check for scene break between the attributed lines
                     curr_idx = attr_to_idx.get(id(current.attributed_line))
                     next_idx = attr_to_idx.get(id(next_line.attributed_line))
                     if curr_idx is not None and next_idx is not None:
+                        current_raw = current.attributed_line.cued_line.raw_line
+                        next_raw = next_line.attributed_line.cued_line.raw_line
+                        if (
+                            current_raw.chapter != next_raw.chapter
+                            or current_raw.paragraph != next_raw.paragraph
+                        ):
+                            break
                         if _has_scene_break_between(attributed, curr_idx, next_idx):
                             break
 
@@ -331,7 +339,10 @@ def rewrite_dialogue(
     #   line = replace(line, raw_text=rewritten, rewritten=True, kind=new_kind)
 
     import warnings
-    warnings.warn("DialogueConfig.llm_fallback=True but LLM rewriting not implemented; returning unchanged")
+    warnings.warn(
+        "DialogueConfig.llm_fallback=True but LLM rewriting not implemented; returning unchanged",
+        stacklevel=2,
+    )
     return lines
 
 
@@ -359,10 +370,54 @@ def normalize_dialogue(
     all_lines = merged_lines + ungrouped
 
     # Sort by original position (first attributed_line index)
-    all_lines.sort(key=lambda d: attributed.index(d.attributed_line))
+    attributed_positions = {
+        id(line): index
+        for index, line in enumerate(attributed)
+    }
+    all_lines.sort(key=lambda d: attributed_positions[id(d.attributed_line)])
 
     # Pass 2: Merge adjacent same-speaker quoted lines
     all_lines = merge_adjacent_same_speaker(all_lines, attributed, config)
+
+    reconstructed_lines = []
+    for current in all_lines:
+        if current.kind != "narration" or not current.raw_text.lstrip().startswith(","):
+            reconstructed_lines.append(current)
+            continue
+        if not reconstructed_lines:
+            reconstructed_lines.append(current)
+            continue
+
+        previous = reconstructed_lines[-1]
+        previous_raw = previous.attributed_line.cued_line.raw_line
+        current_raw = current.attributed_line.cued_line.raw_line
+        if (previous_raw.chapter, previous_raw.paragraph) != (
+            current_raw.chapter,
+            current_raw.paragraph,
+        ):
+            reconstructed_lines.append(current)
+        elif previous.kind == "narration":
+            reconstructed_lines[-1] = replace(
+                previous,
+                raw_text=f"{previous.raw_text.rstrip()}{current.raw_text.lstrip()}",
+            )
+        elif previous.kind in {"spoken", "thought"} and previous.stripped_tag:
+            reconstructed_lines.append(
+                replace(
+                    current,
+                    raw_text=f"{previous.stripped_tag.rstrip()}{current.raw_text.lstrip()}",
+                )
+            )
+        else:
+            reconstructed_lines.append(current)
+
+    all_lines = reconstructed_lines
+    all_lines = [
+        line
+        for line in all_lines
+        if line.kind != "narration"
+        or any(character.isalnum() for character in line.raw_text)
+    ]
 
     # D2: LLM rewriting (stub)
     all_lines = rewrite_dialogue(all_lines, config)
@@ -380,11 +435,12 @@ def attributed_to_dialogue(
 
 if __name__ == "__main__":
     import sys
+
     from src.converter.c0_preprocess import preprocess
-    from src.converter.c1_inventory import build_inventory, CharacterConfig
-    from src.converter.c2_boundary import split_boundary, BoundaryConfig
-    from src.converter.c3_cues import annotate_cues, CuesConfig
-    from src.converter.c4_speakers import cues_to_attributed, SpeakerConfig
+    from src.converter.c1_inventory import build_inventory
+    from src.converter.c2_boundary import split_boundary
+    from src.converter.c3_cues import annotate_cues
+    from src.converter.c4_speakers import cues_to_attributed
     from src.converter.config import load_config
 
     text = sys.argv[1] if len(sys.argv) > 1 else (

@@ -15,19 +15,15 @@ from typing import Optional
 
 from src.converter.config import SpeakerConfig
 from src.converter.constants import (
-    DEFAULT_ATTRIBUTION_VERBS,
-    STRONG_ATTRIBUTION_VERBS,
     TITLE_PREFIXES_WITH_PERIODS,
     build_verb_config,
     make_attribution_regex,
-    is_attribution_context,
 )
 from src.converter.models import (
     AttributedLine,
     Character,
     CharacterInventory,
     CuedLine,
-    Mention,
 )
 
 # --------------------------------------------------------------------------- #
@@ -53,23 +49,9 @@ _SPEAKER_PATTERNS = [
 # Helpers
 # --------------------------------------------------------------------------- #
 
-def _extract_speaker_from_tag(text: str, characters: list[Character], last_speakers: list[str] | None = None) -> Optional[str]:
+def _extract_speaker_from_tag(text: str, characters: list[Character]) -> Optional[str]:
     """Extract speaker name from attribution tag text."""
     text = text.strip()
-    text_lower = text.lower()
-
-    # First check for pronoun-based tags (he said, she said, they said)
-    pronoun_pattern = re.compile(r'^(he|she|they)\s+(?:' + _ATTRIBUTION_VERB_REGEX + r')\b', re.IGNORECASE)
-    pronoun_match = pronoun_pattern.search(text)
-    if pronoun_match and last_speakers:
-        # Use coreference - pronoun refers to last speaker
-        return last_speakers[-1]
-
-    # Also check for pronoun with leading whitespace (e.g., "  he said")
-    pronoun_pattern_ws = re.compile(r'^\s*(he|she|they)\s+(?:' + _ATTRIBUTION_VERB_REGEX + r')\b', re.IGNORECASE)
-    pronoun_match_ws = pronoun_pattern_ws.search(text)
-    if pronoun_match_ws and last_speakers:
-        return last_speakers[-1]
 
     # Check for explicit unknown speaker marker (???:, ???, etc.) - return None to fall through to "unknown"
     unknown_pattern = re.compile(r'^\??\s*:\s*$')
@@ -255,28 +237,32 @@ def assign_speakers(
                 tag_line = cued_lines[cl.raw_line.tag_of]
                 tag_text = tag_line.raw_line.text.strip()
 
-                speaker_id = _extract_speaker_from_tag(tag_text, characters, last_speakers)
+                speaker_id = _extract_speaker_from_tag(tag_text, characters)
                 if speaker_id:
                     method = "tag"
                     confidence = 0.95
                 else:
-                    # Check if tag is a pronoun tag (he/she/they said) - use coreference
                     pronoun_tag_match = re.match(r'^\s*(he|she|they)\s+(?:' + _ATTRIBUTION_VERB_REGEX + r')\b', tag_text, re.IGNORECASE)
-                    if pronoun_tag_match and last_speakers:
-                        speaker_id = last_speakers[-1]
-                        method = "coref_tag"
-                        confidence = 0.9
+                    if pronoun_tag_match:
+                        same_group_speaker = next(
+                            (
+                                previous.speaker_id
+                                for previous in reversed(attributed)
+                                if previous.speaker_id
+                                and previous.cued_line.raw_line.group_id == cl.raw_line.group_id
+                            ),
+                            None,
+                        )
+                        if same_group_speaker:
+                            speaker_id = same_group_speaker
+                            method = "coref_tag"
+                            confidence = 0.95
+                        elif last_speakers:
+                            speaker_id = last_speakers[-1]
+                            method = "coref_tag"
+                            confidence = 0.6
 
-            # Strategy 2: Coreference - if line starts with pronoun
-            if speaker_id is None:
-                first_word = cl.raw_line.text.strip().split()[0].lower() if cl.raw_line.text.strip() else ""
-                if first_word in {"he", "she", "they", "him", "her", "them"}:
-                    if last_speakers:
-                        speaker_id = last_speakers[-1]
-                        method = "coref"
-                        confidence = 0.85
-
-            # Strategy 3: Nearest named character in narration
+            # Strategy 2: Nearest named character in narration
             if speaker_id is None:
                 char = _find_nearest_character(i, cued_lines, characters, config.attribution_window)
                 if char:
@@ -284,7 +270,7 @@ def assign_speakers(
                     method = "nearest"
                     confidence = 0.7
 
-            # Strategy 4: Alternation heuristic (A/B/A/B for two-speaker dialogue)
+            # Strategy 3: Alternation heuristic (A/B/A/B for two-speaker dialogue)
             if speaker_id is None and config.use_alternation and len(last_speakers) >= 2:
                 recent_chars = set(last_speakers[-4:])
                 if len(recent_chars) == 2:
@@ -295,7 +281,7 @@ def assign_speakers(
                             confidence = 0.6
                             break
 
-            # Strategy 5: Single character in context (fallback)
+            # Strategy 4: Single character in context (fallback)
             if speaker_id is None:
                 # Find most recently mentioned character in nearby lines
                 for j in range(max(0, i - config.attribution_window), i):
@@ -363,7 +349,7 @@ def cues_to_attributed(
 if __name__ == "__main__":
     import sys
     from src.converter.c0_preprocess import preprocess
-    from src.converter.c1_inventory import build_inventory, CharacterConfig
+    from src.converter.c1_inventory import build_inventory
     from src.converter.c2_boundary import split_boundary
     from src.converter.c3_cues import annotate_cues
     from src.converter.config import load_config
