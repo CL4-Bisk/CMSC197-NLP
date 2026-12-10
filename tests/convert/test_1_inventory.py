@@ -111,11 +111,78 @@ def test_character_config_defaults():
     assert cfg.ner_model == "spacy_sm"
     assert cfg.coref_model == "fastcoref"
     assert cfg.fuzzy_threshold == 85
-    assert "dr." in cfg.title_prefixes
-    assert "mr." in cfg.title_prefixes
+    assert "dr" in cfg.title_prefixes
+    assert "mr" in cfg.title_prefixes
     assert cfg.min_mentions_for_character == 2
     assert cfg.narrator_detection is True
     assert cfg.narrator_min_consistency == 0.8
+    assert len(cfg.title_prefixes) == 45
+    assert cfg.role_patterns == ()
+
+
+def test_default_model_names_cant_drift():
+    """Assert default model names in config dataclasses match pipeline1.yaml.
+
+    This test prevents silent drift between YAML config and Python defaults.
+    Compares EVERY field using dataclasses.asdict.
+    """
+    import dataclasses
+    from src.converter.config import (
+        PipelineConfig,
+        load_config,
+    )
+
+    # Get defaults from dataclass
+    default_cfg = PipelineConfig()
+    default_dict = dataclasses.asdict(default_cfg)
+
+    # Get values from YAML
+    yaml_cfg = load_config("configs/pipeline1.yaml")
+    yaml_dict = dataclasses.asdict(yaml_cfg)
+
+    # Compare all fields
+    def compare_dicts(d1, d2, path=""):
+        """Recursively compare two dicts, return list of mismatches."""
+        mismatches = []
+        all_keys = set(d1.keys()) | set(d2.keys())
+        for key in sorted(all_keys):
+            new_path = f"{path}.{key}" if path else key
+            if key not in d1:
+                mismatches.append(f"{new_path}: missing in default (YAML has {d2[key]})")
+            elif key not in d2:
+                mismatches.append(f"{new_path}: missing in YAML (default has {d1[key]})")
+            elif isinstance(d1[key], dict) and isinstance(d2[key], dict):
+                mismatches.extend(compare_dicts(d1[key], d2[key], new_path))
+            elif d1[key] != d2[key]:
+                mismatches.append(f"{new_path}: default={d1[key]} != yaml={d2[key]}")
+        return mismatches
+
+    mismatches = compare_dicts(default_dict, yaml_dict)
+    assert not mismatches, "Config drift detected:\n" + "\n".join(mismatches)
+
+
+def test_title_prefix_son_not_stripped_from_name():
+    """Ensure 'Son Jinwook' is not stripped to 'Jinwook' by 'son' title prefix.
+
+    The 'son' title prefix should only match 'son ' (lowercase + space) at the start
+    of a name, not 'Son' (capitalized) which is a common surname.
+    """
+    from src.converter.c1_inventory import _strip_titles
+    from src.converter.config import CharacterConfig
+
+    prefixes = CharacterConfig().title_prefixes
+    assert "son" in prefixes
+
+    # "Son Jinwook" should NOT be stripped (capitalized Son is surname)
+    assert _strip_titles("Son Jinwook", prefixes) == "Son Jinwook"
+    # "son jinwook" lowercase should be stripped (title prefix)
+    assert _strip_titles("son jinwook", prefixes) == "jinwook"
+    # "Son" alone should NOT be stripped to empty
+    assert _strip_titles("Son", prefixes) == "Son"
+    # "son" alone should be stripped to empty
+    assert _strip_titles("son", prefixes) == ""
+    # "Young Master Son" should strip "Young Master" but keep "Son"
+    assert _strip_titles("Young Master Son", prefixes) == "Son"
 
 
 # --------------------------------------------------------------------------- #
@@ -517,6 +584,185 @@ def test_min_mentions_filter():
     # "random passerby" has 1 mention, should be filtered
     names = [c.canonical_name for c in inventory.characters]
     assert not any("passerby" in n for n in names)
+
+
+# --------------------------------------------------------------------------- #
+# _count_fp_paragraphs Tests
+# --------------------------------------------------------------------------- #
+
+def test_count_fp_paragraphs_excludes_attribution_fragments():
+    """Attribution-only fragments should be excluded from FP paragraph counting."""
+    from src.converter.c1_inventory import _count_fp_paragraphs
+
+    # "Lin Feng said." - attribution fragment, should be excluded
+    # "I nodded." - short first-person narration, should count
+    # "he said." - attribution fragment (pronoun + verb), should be excluded
+    # "Said nothing, I left." - NOT an attribution fragment, should count
+    # "\"Fine,\" I said." - has dialogue content, but the narration span "I said"
+    #   would be an attribution fragment if isolated
+    narration_text = "Lin Feng said.\n\nI nodded.\n\nhe said.\n\nSaid nothing, I left.\n\n\"Fine,\" I said."
+    para_info = [(1, 1, 0), (1, 2, 15), (1, 3, 27), (1, 4, 36), (1, 5, 58)]
+
+    fp_paras, total_paras = _count_fp_paragraphs(narration_text, para_info)
+
+    # Para 1: "Lin Feng said." - attribution fragment → NOT counted in total
+    # Para 2: "I nodded." - has FP, not attribution → counted in both
+    # Para 3: "he said." - attribution fragment → NOT counted in total
+    # Para 4: "Said nothing, I left." - has FP, not attribution → counted in both
+    # Para 5: "\"Fine,\" I said." - the narration span would be 'I said' which is attribution fragment,
+    #         but the full span has dialogue. This test checks the full span behavior.
+    #         The full span "\"Fine,\" I said." is NOT a minimal attribution fragment (has comma, quotes, >80 chars?)
+    #         Actually it's short - let's check: len("\"Fine,\" I said.") = 15, has comma, so NOT attribution fragment
+    #         It contains "I" → has FP
+    # So: total = 3 (paras 2, 4, 5), fp = 3 (paras 2, 4, 5)
+    assert total_paras == 3, f"Expected 3 total paragraphs, got {total_paras}"
+    assert fp_paras == 3, f"Expected 3 FP paragraphs, got {fp_paras}"
+
+
+def test_count_fp_paragraphs_attribution_with_trailing_period():
+    """Attribution fragments with trailing periods should be excluded."""
+    from src.converter.c1_inventory import _count_fp_paragraphs
+
+    # The key fix: "Lin Feng said." and "he said." should be excluded
+    # Old regex failed on trailing period
+    narration_text = "Lin Feng said.\n\nhe said.\n\nShe whispered."
+    para_info = [(1, 1, 0), (1, 2, 15), (1, 3, 26)]
+
+    fp_paras, total_paras = _count_fp_paragraphs(narration_text, para_info)
+
+    # All three are attribution fragments → total = 0, fp = 0
+    assert total_paras == 0, f"Expected 0 total paragraphs (all attribution), got {total_paras}"
+    assert fp_paras == 0, f"Expected 0 FP paragraphs, got {fp_paras}"
+
+
+def test_count_fp_paragraphs_short_first_person_narration():
+    """Short first-person narration like 'I nodded.' should count."""
+    from src.converter.c1_inventory import _count_fp_paragraphs
+
+    narration_text = "I nodded.\n\nI sighed.\n\nI left."
+    para_info = [(1, 1, 0), (1, 2, 10), (1, 3, 20)]
+
+    fp_paras, total_paras = _count_fp_paragraphs(narration_text, para_info)
+
+    # All three are short first-person narration → total = 3, fp = 3
+    assert total_paras == 3, f"Expected 3 total paragraphs, got {total_paras}"
+    assert fp_paras == 3, f"Expected 3 FP paragraphs, got {fp_paras}"
+
+
+def test_count_fp_paragraphs_not_attribution_false_positive():
+    """'Said nothing, I left.' should NOT be excluded as attribution (has comma/clause)."""
+    from src.converter.c1_inventory import _count_fp_paragraphs
+
+    # "Said nothing, I left." - has comma and second clause, NOT attribution
+    # "I nodded." - short first-person narration, NOT attribution
+    narration_text = "Said nothing, I left.\n\nI nodded."
+    para_info = [(1, 1, 0), (1, 2, 25)]
+
+    fp_paras, total_paras = _count_fp_paragraphs(narration_text, para_info)
+
+    # Both are NOT minimal attribution fragments
+    # Both have FP pronouns → total = 2, fp = 2
+    assert total_paras == 2, f"Expected 2 total paragraphs, got {total_paras}"
+    assert fp_paras == 2, f"Expected 2 FP paragraphs, got {fp_paras}"
+
+
+def test_count_fp_paragraphs_quoted_i_said_not_attribution():
+    """'\"Fine,\" I said.' should not be treated as pure attribution (has dialogue content)."""
+    from src.converter.c1_inventory import _count_fp_paragraphs
+
+    narration_text = '"Fine," I said.\n\n"Go," he commanded.'
+    para_info = [(1, 1, 0), (1, 2, 17)]
+
+    fp_paras, total_paras = _count_fp_paragraphs(narration_text, para_info)
+
+    # First has comma, quotes → not minimal attribution, has FP "I"
+    # Second has comma, quotes → not minimal attribution, has "he" (not FP)
+    assert total_paras == 2, f"Expected 2 total paragraphs, got {total_paras}"
+    assert fp_paras == 1, f"Expected 1 FP paragraph, got {fp_paras}"
+
+
+# --------------------------------------------------------------------------- #
+# ModelManager Tests
+# --------------------------------------------------------------------------- #
+
+def test_modelmanager_ref_counts():
+    """Verify ModelManager ref counts increment on load, not on cache hits."""
+    from src.converter.model_manager import ModelManager, register_model_loader
+
+    mm = ModelManager()
+    load_count = 0
+
+    def counting_loader():
+        nonlocal load_count
+        load_count += 1
+        return object()
+
+    register_model_loader("test_model", counting_loader)
+
+    # First call - loads model, ref count = 1
+    m1 = mm.get_model("test_model")
+    assert load_count == 1
+    assert mm._ref_counts["test_model"] == 1
+
+    # Second call - cache hit, ref count should NOT change
+    m2 = mm.get_model("test_model")
+    assert load_count == 1  # loader not called again
+    assert mm._ref_counts["test_model"] == 1  # ref count unchanged
+    assert m1 is m2  # same object
+
+    # Third call - still cache hit
+    m3 = mm.get_model("test_model")
+    assert load_count == 1
+    assert mm._ref_counts["test_model"] == 1
+    assert m1 is m3
+
+    # Release once - ref count goes to 0, model released
+    released = mm.release_model("test_model")
+    assert released is True
+    assert "test_model" not in mm._models
+    assert "test_model" not in mm._ref_counts
+
+    # Getting again should load fresh
+    m4 = mm.get_model("test_model")
+    assert load_count == 2
+    assert mm._ref_counts["test_model"] == 1
+    assert m4 is not m1  # new object
+
+
+def test_modelmanager_multiple_models():
+    """Verify multiple models can be loaded and released independently."""
+    from src.converter.model_manager import ModelManager, register_model_loader
+
+    # Use the singleton but clean up first
+    mm = ModelManager()
+    # Clear any existing test models
+    for name in list(mm._models.keys()):
+        if name.startswith("test_"):
+            mm.release_model(name)
+
+    def loader_a():
+        return "model_a"
+
+    def loader_b():
+        return "model_b"
+
+    register_model_loader("test_model_a", loader_a)
+    register_model_loader("test_model_b", loader_b)
+
+    mm.get_model("test_model_a")
+    mm.get_model("test_model_b")
+    # Filter to just our test models
+    test_models = {k: v for k, v in mm._models.items() if k.startswith("test_")}
+    assert len(test_models) == 2
+
+    # Release A only
+    mm.release_model("test_model_a")
+    assert "test_model_a" not in mm._models
+    assert "test_model_b" in mm._models
+
+    # Release B
+    mm.release_model("test_model_b")
+    assert "test_model_b" not in mm._models
 
 
 if __name__ == "__main__":

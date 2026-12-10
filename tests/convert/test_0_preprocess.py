@@ -243,6 +243,53 @@ def test_scene_break_not_triggered_by_ellipsis():
 
 
 # --------------------------------------------------------------------------- #
+# Regression Tests for Scene Break Fixes
+# --------------------------------------------------------------------------- #
+
+def test_scene_break_unicode_bullet():
+    """Unicode bullet (※ ※ ※) should be detected as scene break."""
+    result = run("Before.\n\n※ ※ ※\n\nAfter.")
+    assert len(result.chapters[0].paragraphs) == 2
+    assert result.chapters[0].paragraphs[1].scene_break_before is True
+    assert any(d.reason == "scene_break" for d in result.drop_log)
+
+
+def test_scene_break_escaped_asterisks():
+    """Backslash-escaped asterisks (\* \* \*) should be detected as scene break."""
+    result = run("Before.\n\n\* \* \*\n\nAfter.")
+    assert len(result.chapters[0].paragraphs) == 2
+    assert result.chapters[0].paragraphs[1].scene_break_before is True
+    assert any(d.reason == "scene_break" for d in result.drop_log)
+
+
+def test_html_hr_becomes_scene_break():
+    """HTML <hr> tags should become scene breaks."""
+    from src.converter.c0_preprocess import html_to_text, clean_and_split_chapters
+    html = "<p>Before.</p><hr/><p>After.</p>"
+    text = html_to_text(html)
+    result = clean_and_split_chapters(text)
+    assert len(result.chapters[0].paragraphs) == 2
+    assert result.chapters[0].paragraphs[1].scene_break_before is True
+    assert any(d.reason == "scene_break" for d in result.drop_log)
+
+
+def test_scene_break_at_end_of_text_has_no_following_paragraph():
+    """A scene break at the very end of the text has no following paragraph to mark.
+
+    The drop_log records the scene break, but scene_break_before can only be set
+    on a paragraph that actually exists after the break.
+    """
+    result = run("Before.\n\n***\n\nMiddle.\n\n***")  # Scene break at end
+    # Two paragraphs: "Before." and "Middle."
+    assert len(result.chapters[0].paragraphs) == 2
+    # Only the second paragraph has scene_break_before=True (after first ***)
+    assert result.chapters[0].paragraphs[0].scene_break_before is False
+    assert result.chapters[0].paragraphs[1].scene_break_before is True
+    # But drop_log has TWO scene_break entries (one for each ***)
+    assert sum(1 for d in result.drop_log if d.reason == "scene_break") == 2
+
+
+# --------------------------------------------------------------------------- #
 # Chapter Headings
 # --------------------------------------------------------------------------- #
 

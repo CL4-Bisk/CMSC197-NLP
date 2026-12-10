@@ -22,6 +22,15 @@ from src.converter.models import AttributedLine, DialogueLine, Character, Charac
 from src.converter.config import load_config
 
 
+def _light_char_cfg() -> CharacterConfig:
+    """Light CharacterConfig for fast tests (no transformer deps)."""
+    return CharacterConfig(
+        ner_model="spacy_sm",
+        coref_model="none",
+        min_mentions_for_character=1,
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Helper: Run full pipeline up to Stage 5
 # --------------------------------------------------------------------------- #
@@ -56,7 +65,7 @@ def run_full_pipeline(text: str, char_cfg: CharacterConfig | None = None,
         dialogue_cfg = DialogueConfig()
 
     prep = preprocess(text, is_text=True)
-    inv = build_inventory(prep, char_cfg or CharacterConfig(min_mentions_for_character=1))
+    inv = build_inventory(prep, char_cfg or _light_char_cfg())
     beats = split_boundary(prep, boundary_cfg)
     cues = annotate_cues(beats, inv, cues_cfg)
     attributed = cues_to_attributed(cues, inv, speaker_cfg)
@@ -403,7 +412,7 @@ def test_config_thought_min_words():
     # With thought_min_words=2
     custom_cfg = DialogueConfig(thought_min_words=2)
     prep = preprocess(text2, is_text=True)
-    inv2 = build_inventory(prep, CharacterConfig(min_mentions_for_character=1))
+    inv2 = build_inventory(prep, _light_char_cfg())
     beats = split_boundary(prep, BoundaryConfig())
     cues = annotate_cues(beats, inv2, CuesConfig(
         mention_linking=MentionLinkingConfig(
@@ -474,7 +483,7 @@ def test_dialogue_config_defaults():
 
 def test_dialogue_config_from_yaml():
     """Test loading DialogueConfig from YAML."""
-    cfg = load_config("configs/pipeline1.yaml")
+    cfg = load_config("configs/pipeline1_light.yaml")
     assert cfg.dialogue.classifier == "rules"
     assert cfg.dialogue.merge_adjacent_same_speaker is True
     assert cfg.dialogue.thought_min_words == 3

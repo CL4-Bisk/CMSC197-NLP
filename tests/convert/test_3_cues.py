@@ -17,12 +17,22 @@ from src.converter.models import TimeOfDay
 from src.converter.config import load_config, NarratorConfig
 
 
+def _light_char_cfg() -> CharacterConfig:
+    """Light CharacterConfig for fast tests (no transformer deps)."""
+    return CharacterConfig(
+        ner_model="spacy_sm",
+        coref_model="none",
+        min_mentions_for_character=1,
+    )
+
+
 def run_full_pipeline(text: str) -> tuple:
     """Run Stage 0 -> 1 -> 2 -> 3."""
     prep = preprocess(text, is_text=True)
-    inv = build_inventory(prep, CharacterConfig(min_mentions_for_character=1))
+    inv = build_inventory(prep, _light_char_cfg())
     beats = split_boundary(prep)
-    cfg = load_config("configs/pipeline1.yaml")
+    # Use light config for fast tests (no transformer dependencies)
+    cfg = load_config("configs/pipeline1_light.yaml")
     cues = annotate_cues(beats, inv, cfg.cues)
     return prep, inv, beats, cues
 
@@ -101,9 +111,9 @@ def test_find_mention_candidates_quoted():
 
     text = 'Chapter 1\n\nLin Feng said, "I will win."'
     prep = preprocess(text, is_text=True)
-    inv = build_inventory(prep, CharacterConfig(min_mentions_for_character=1))
+    inv = build_inventory(prep, _light_char_cfg())
     beats = split_boundary(prep)
-    cfg = load_config("configs/pipeline1.yaml")
+    cfg = load_config("configs/pipeline1_light.yaml")
 
     # Find the attribution line (contains "Lin Feng")
     attr_line = next(b for b in beats if "Lin Feng" in b.text)
@@ -120,9 +130,9 @@ def test_find_mention_candidates_narration():
 
     text = "Chapter 1\n\nLin Feng stood in the courtyard."
     prep = preprocess(text, is_text=True)
-    inv = build_inventory(prep, CharacterConfig(min_mentions_for_character=1))
+    inv = build_inventory(prep, _light_char_cfg())
     beats = split_boundary(prep)
-    cfg = load_config("configs/pipeline1.yaml")
+    cfg = load_config("configs/pipeline1_light.yaml")
 
     line = beats[0]
     candidates = _find_mention_candidates(line, inv.registry, cfg.cues)
@@ -138,9 +148,9 @@ def test_find_mention_candidates_italic():
 
     text = "Chapter 1\n\n*I must go,* Lin thought."
     prep = preprocess(text, is_text=True)
-    inv = build_inventory(prep, CharacterConfig(min_mentions_for_character=1))
+    inv = build_inventory(prep, _light_char_cfg())
     beats = split_boundary(prep)
-    cfg = load_config("configs/pipeline1.yaml")
+    cfg = load_config("configs/pipeline1_light.yaml")
 
     line = beats[0]  # *I must go,*
     candidates = _find_mention_candidates(line, inv.registry, cfg.cues)
@@ -156,9 +166,9 @@ def test_find_mention_candidates_scare_quote():
 
     text = 'Chapter 1\n\nHe called it a "necessary evil".'
     prep = preprocess(text, is_text=True)
-    inv = build_inventory(prep, CharacterConfig(min_mentions_for_character=1))
+    inv = build_inventory(prep, _light_char_cfg())
     beats = split_boundary(prep)
-    cfg = load_config("configs/pipeline1.yaml")
+    cfg = load_config("configs/pipeline1_light.yaml")
 
     # Find the scare quote line
     scare_line = next(b for b in beats if b.scare_quote)
@@ -316,19 +326,19 @@ def test_cues_mention_char_start_end():
 
 def test_cues_config_defaults():
     cfg = CuesConfig()
-    # Default min_match_score is 8 (YAML overrides to 3)
-    assert cfg.mention_linking.min_match_score == 8
+    # Defaults now match pipeline1.yaml
+    assert cfg.mention_linking.min_match_score == 3
     assert cfg.setting.method == "hybrid"
     assert cfg.time.method == "rules"
     assert cfg.pov.track_explicit is True
-    assert cfg.mention_linking.context_weights.narration == 0  # Default is 0
+    assert cfg.mention_linking.context_weights.narration == 3
 
 
 def test_cues_config_from_yaml():
-    cfg = load_config("configs/pipeline1.yaml")
+    cfg = load_config("configs/pipeline1_light.yaml")
     assert cfg.cues.mention_linking.min_match_score == 3
     assert cfg.cues.mention_linking.context_weights.narration == 3
-    assert cfg.cues.setting.method == "hybrid"
+    assert cfg.cues.setting.method == "rules"
     assert cfg.cues.time.method == "rules"
 
 
@@ -345,9 +355,9 @@ def test_cues_empty_text():
 def test_cues_no_characters():
     text = "Chapter 1\n\nThe sword fell. The wind blew."
     prep = preprocess(text, is_text=True)
-    inv = build_inventory(prep, CharacterConfig(min_mentions_for_character=1))
+    inv = build_inventory(prep, _light_char_cfg())
     beats = split_boundary(prep)
-    cfg = load_config("configs/pipeline1.yaml")
+    cfg = load_config("configs/pipeline1_light.yaml")
     cues = annotate_cues(beats, inv, cfg.cues)
 
     # Should work without characters
@@ -377,7 +387,7 @@ def test_first_person_narrator_pov_on_unquoted_lines():
         narrator=NarratorConfig(enabled=True, min_fp_rate_per_100=3.0, min_fp_paragraph_ratio=0.3)
     ))
     beats = split_boundary(prep)
-    cfg = load_config("configs/pipeline1.yaml")
+    cfg = load_config("configs/pipeline1_light.yaml")
     cues = annotate_cues(beats, inv, cfg.cues)
 
     # Find narrator (now marked with is_narrator=True)
@@ -408,7 +418,7 @@ def test_first_person_narrator_pov_survives_scene_break():
         narrator=NarratorConfig(enabled=True, min_fp_rate_per_100=3.0, min_fp_paragraph_ratio=0.3)
     ))
     beats = split_boundary(prep)
-    cfg = load_config("configs/pipeline1.yaml")
+    cfg = load_config("configs/pipeline1_light.yaml")
     cues = annotate_cues(beats, inv, cfg.cues)
 
     narrator_id = next((c.id for c in inv.characters if c.is_narrator), None)
@@ -435,7 +445,7 @@ def test_third_person_no_narrator_pov():
         narrator=NarratorConfig(enabled=True, min_fp_rate_per_100=3.0, min_fp_paragraph_ratio=0.3)
     ))
     beats = split_boundary(prep)
-    cfg = load_config("configs/pipeline1.yaml")
+    cfg = load_config("configs/pipeline1_light.yaml")
     cues = annotate_cues(beats, inv, cfg.cues)
 
     # No narrator should be detected (third-person has low FP rate)
@@ -462,7 +472,7 @@ def test_quoted_i_not_linked_to_narrator():
         narrator=NarratorConfig(enabled=True, min_fp_rate_per_100=3.0, min_fp_paragraph_ratio=0.3)
     ))
     beats = split_boundary(prep)
-    cfg = load_config("configs/pipeline1.yaml")
+    cfg = load_config("configs/pipeline1_light.yaml")
     cues = annotate_cues(beats, inv, cfg.cues)
 
     # Check that no mention with text="I" is linked to a narrator
@@ -488,7 +498,7 @@ def test_unquoted_i_forms_link_to_narrator():
         narrator=NarratorConfig(enabled=True, min_fp_rate_per_100=3.0, min_fp_paragraph_ratio=0.3)
     ))
     beats = split_boundary(prep)
-    cfg = load_config("configs/pipeline1.yaml")
+    cfg = load_config("configs/pipeline1_light.yaml")
     cues = annotate_cues(beats, inv, cfg.cues)
 
     narrator_id = next((c.id for c in inv.characters if c.is_narrator), None)

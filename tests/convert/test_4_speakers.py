@@ -10,6 +10,15 @@ from src.converter.models import AttributedLine, Character, CharacterInventory
 from src.converter.config import load_config, NarratorConfig
 
 
+def _light_char_cfg() -> CharacterConfig:
+    """Light CharacterConfig for fast tests (no transformer deps)."""
+    return CharacterConfig(
+        ner_model="spacy_sm",
+        coref_model="none",
+        min_mentions_for_character=1,
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Helper: Run full pipeline up to Stage 4
 # --------------------------------------------------------------------------- #
@@ -44,7 +53,7 @@ def run_full_pipeline(text: str, char_cfg: CharacterConfig | None = None,
         speaker_cfg = SpeakerConfig()
 
     prep = preprocess(text, is_text=True)
-    inv = build_inventory(prep, char_cfg or CharacterConfig(min_mentions_for_character=1))
+    inv = build_inventory(prep, char_cfg or _light_char_cfg())
     beats = split_boundary(prep, boundary_cfg)
     cues = annotate_cues(beats, inv, cues_cfg)
     attributed = cues_to_attributed(cues, inv, speaker_cfg)
@@ -341,7 +350,7 @@ def test_speaker_config_defaults():
 
 def test_speaker_config_from_yaml():
     """Test loading SpeakerConfig from YAML."""
-    cfg = load_config("configs/pipeline1.yaml")
+    cfg = load_config("configs/pipeline1_light.yaml")
     assert cfg.speaker.attribution_window == 3
     assert cfg.speaker.use_alternation is True
     assert cfg.speaker.llm_fallback is False
@@ -505,7 +514,12 @@ def test_narrator_coref_pronoun():
 
 @pytest.mark.slow
 def test_narrator_alternation():
-    """Alternation works with narrator as one of two speakers."""
+    """Alternation works with narrator as one of two speakers.
+
+    With the fixed paragraph counting (excluding attribution-only fragments),
+    the narrator paragraph ratio is 1/2 = 0.5 (>= 0.3), so the narrator is
+    detected with the default require_both_signals=True.
+    """
     text = (
         "Chapter 1\n\n"
         "Lin Feng walked down the path. My heart raced. I felt the wind.\n\n"
@@ -529,6 +543,95 @@ def test_narrator_alternation():
     elder_count = sum(1 for d in dialogue if d.speaker_id == elder_id)
     assert narrator_count >= 1
     assert elder_count >= 1
+
+
+# --------------------------------------------------------------------------- #
+# Regression Tests for Fuzzy Match Bug Fix
+# --------------------------------------------------------------------------- #
+
+def test_fuzzy_match_exact_full_name_wins():
+    """Exact full-name match should win over surname match.
+
+    Bug: surname match got +10 boost, so 'Lin Feng said' could resolve to
+    Su Feng (if 'Feng' matched with boost > exact 'Lin Feng' match).
+    """
+    from src.converter.c4_speakers import _match_candidate_to_character
+    from src.converter.models import Character
+
+    # Characters: Su Feng, Lin Feng, Lin Wei
+    chars = [
+        Character(id='c1', canonical_name='Su Feng', display_name='Su Feng',
+                  speaker_label='Su Feng', aliases=['Su Feng', 'Su', 'Feng'], kind='named'),
+        Character(id='c2', canonical_name='Lin Feng', display_name='Lin Feng',
+                  speaker_label='Lin Feng', aliases=['Lin Feng', 'Lin', 'Feng'], kind='named'),
+        Character(id='c3', canonical_name='Lin Wei', display_name='Lin Wei',
+                  speaker_label='Lin Wei', aliases=['Lin Wei', 'Lin', 'Wei'], kind='named'),
+    ]
+
+    # Exact full-name matches should work
+    assert _match_candidate_to_character('Lin Feng', chars) == 'c2'
+    assert _match_candidate_to_character('Su Feng', chars) == 'c1'
+    assert _match_candidate_to_character('Lin Wei', chars) == 'c3'
+
+
+def test_fuzzy_match_bare_surname_returns_none_when_ambiguous():
+    """Bare surname should return None when ambiguous (shared by multiple characters).
+
+    Bug: 'Feng' (shared by Su Feng and Lin Feng) would arbitrarily match one.
+    """
+    from src.converter.c4_speakers import _match_candidate_to_character
+    from src.converter.models import Character
+
+    chars = [
+        Character(id='c1', canonical_name='Su Feng', display_name='Su Feng',
+                  speaker_label='Su Feng', aliases=['Su Feng', 'Su', 'Feng'], kind='named'),
+        Character(id='c2', canonical_name='Lin Feng', display_name='Lin Feng',
+                  speaker_label='Lin Feng', aliases=['Lin Feng', 'Lin', 'Feng'], kind='named'),
+        Character(id='c3', canonical_name='Lin Wei', display_name='Lin Wei',
+                  speaker_label='Lin Wei', aliases=['Lin Wei', 'Lin', 'Wei'], kind='named'),
+    ]
+
+    assert _match_candidate_to_character('Feng', chars) is None  # Shared by Su Feng and Lin Feng
+    assert _match_candidate_to_character('Lin', chars) is None  # Shared by Lin Feng and Lin Wei
+
+
+def test_fuzzy_match_title_alias_exact_match():
+    """Exact title+name alias should match (e.g., 'the guard' -> Gard)."""
+    from src.converter.c4_speakers import _match_candidate_to_character
+    from src.converter.models import Character
+
+    chars = [
+        Character(id='c1', canonical_name='Gard', display_name='Gard',
+                  speaker_label='Gard', aliases=['Gard', 'the guard'], kind='named'),
+    ]
+
+    assert _match_candidate_to_character('the guard', chars) == 'c1'
+    assert _match_candidate_to_character('Gard', chars) == 'c1'
+
+
+def test_fuzzy_match_surname_only_when_unambiguous():
+    """Surname match should only work when unambiguous (single character with that surname)."""
+    from src.converter.c4_speakers import _match_candidate_to_character
+    from src.converter.models import Character
+
+    # Only Su Feng has 'Feng' as surname (in Western convention - last word)
+    # But wait - Lin Feng also has 'Feng' as last word
+    # So this should be None
+    chars = [
+        Character(id='c1', canonical_name='Su Feng', display_name='Su Feng',
+                  speaker_label='Su Feng', aliases=['Su Feng', 'Feng'], kind='named'),
+        Character(id='c2', canonical_name='Lin Feng', display_name='Lin Feng',
+                  speaker_label='Lin Feng', aliases=['Lin Feng', 'Feng'], kind='named'),
+    ]
+    # 'Young Master Feng' - surname 'Feng' is shared, should be None
+    assert _match_candidate_to_character('Young Master Feng', chars) is None
+
+    # With only Su Feng having 'Feng'
+    chars_single = [
+        Character(id='c1', canonical_name='Su Feng', display_name='Su Feng',
+                  speaker_label='Su Feng', aliases=['Su Feng', 'Feng'], kind='named'),
+    ]
+    assert _match_candidate_to_character('Young Master Feng', chars_single) == 'c1'
 
 
 if __name__ == "__main__":

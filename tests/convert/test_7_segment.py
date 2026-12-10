@@ -34,6 +34,8 @@ def make_line(
     scene_break: bool = False,
     loc_cue: str | None = None,
     time_cue: TimeOfDay | None = None,
+    loc_inherited: bool = True,
+    time_inherited: bool = True,
     pov_character: str | None = None,
     speaker_id: str | None = None,
 ) -> DialogueLine:
@@ -52,7 +54,9 @@ def make_line(
         raw_line=raw,
         mentions=[],
         loc_cue=loc_cue,
+        loc_inherited=loc_inherited,
         time_cue=time_cue,
+        time_inherited=time_inherited,
         pov_character=pov_character,
     )
     attributed = AttributedLine(
@@ -122,7 +126,7 @@ class TestHardBoundaryDetection:
             make_line(2, loc_cue="hall"),
         ]
         features = _extract_line_features(lines)
-        config = SegmentConfig(scene_break_boundary=True)
+        config = SegmentConfig(use_embeddings=False, scene_break_boundary=True)
 
         boundaries = _detect_hard_boundaries(features, config)
         # Boundary after line 0 (before line 1)
@@ -130,13 +134,14 @@ class TestHardBoundaryDetection:
         assert boundaries[1] is False
 
     def test_location_change_boundary(self):
+        """Explicit location changes are hard boundaries."""
         lines = [
-            make_line(0, loc_cue="room"),
-            make_line(1, loc_cue="hall"),  # location change
-            make_line(2, loc_cue="hall"),
+            make_line(0, loc_cue="room", loc_inherited=False),
+            make_line(1, loc_cue="hall", loc_inherited=False),  # explicit location change
+            make_line(2, loc_cue="hall", loc_inherited=True),
         ]
         features = _extract_line_features(lines)
-        config = SegmentConfig(location_change_boundary=True)
+        config = SegmentConfig(use_embeddings=False, location_change_boundary=True)
 
         boundaries = _detect_hard_boundaries(features, config)
         assert boundaries[0] is True  # room -> hall
@@ -144,12 +149,12 @@ class TestHardBoundaryDetection:
 
     def test_location_change_ignores_none(self):
         lines = [
-            make_line(0, loc_cue="room"),
+            make_line(0, loc_cue="room", loc_inherited=False),
             make_line(1, loc_cue=None),  # no location
-            make_line(2, loc_cue="hall"),
+            make_line(2, loc_cue="hall", loc_inherited=False),
         ]
         features = _extract_line_features(lines)
-        config = SegmentConfig(location_change_boundary=True)
+        config = SegmentConfig(use_embeddings=False, location_change_boundary=True)
 
         boundaries = _detect_hard_boundaries(features, config)
         # None values should not trigger boundary
@@ -157,30 +162,36 @@ class TestHardBoundaryDetection:
         assert boundaries[1] is False
 
     def test_time_change_boundary(self):
+        """Time changes are now soft boundaries - test via soft boundary detection."""
         lines = [
-            make_line(0, time_cue=TimeOfDay.MORNING),
-            make_line(1, time_cue=TimeOfDay.NIGHT),  # time change
-            make_line(2, time_cue=TimeOfDay.NIGHT),
+            make_line(0, time_cue=TimeOfDay.MORNING, time_inherited=False),
+            make_line(1, time_cue=TimeOfDay.NIGHT, time_inherited=False),  # explicit time change
+            make_line(2, time_cue=TimeOfDay.NIGHT, time_inherited=True),
         ]
         features = _extract_line_features(lines)
-        config = SegmentConfig(time_change_boundary=True)
+        config = SegmentConfig(use_embeddings=False, time_change_boundary=True, min_segment_lines=1)
 
-        boundaries = _detect_hard_boundaries(features, config)
-        assert boundaries[0] is True
-        assert boundaries[1] is False
+        hard_boundaries = _detect_hard_boundaries(features, config)
+        soft_boundaries = _detect_soft_boundaries(features, config, hard_boundaries)
+        # Time change at index 0 should create a soft boundary
+        assert soft_boundaries[0] is True
+        assert soft_boundaries[1] is False
 
     def test_pov_change_boundary(self):
+        """POV changes are now soft boundaries - test via soft boundary detection."""
         lines = [
             make_line(0, pov_character="char_1"),
             make_line(1, pov_character="char_2"),  # POV change
             make_line(2, pov_character="char_2"),
         ]
         features = _extract_line_features(lines)
-        config = SegmentConfig(pov_change_boundary=True)
+        config = SegmentConfig(use_embeddings=False, pov_change_boundary=True, min_segment_lines=1)
 
-        boundaries = _detect_hard_boundaries(features, config)
-        assert boundaries[0] is True
-        assert boundaries[1] is False
+        hard_boundaries = _detect_hard_boundaries(features, config)
+        soft_boundaries = _detect_soft_boundaries(features, config, hard_boundaries)
+        # POV change at index 0 should create a soft boundary
+        assert soft_boundaries[0] is True
+        assert soft_boundaries[1] is False
 
     def test_character_presence_shift(self):
         # Use window=1 to detect sharp transition
@@ -192,7 +203,7 @@ class TestHardBoundaryDetection:
             make_line(4, speaker_id="char_2"),
         ]
         features = _extract_line_features(lines)
-        config = SegmentConfig(
+        config = SegmentConfig(use_embeddings=False, 
             character_presence_change=True,
             presence_window=1,
             presence_jaccard_threshold=0.6,
@@ -214,7 +225,7 @@ class TestHardBoundaryDetection:
             make_line(2, speaker_id="char_1"),
         ]
         features = _extract_line_features(lines)
-        config = SegmentConfig(
+        config = SegmentConfig(use_embeddings=False, 
             character_presence_change=True,
             presence_window=1,
             presence_jaccard_threshold=0.5,
@@ -231,7 +242,7 @@ class TestHardBoundaryDetection:
 class TestSegmentScenarios:
     def test_single_scenario_no_boundaries(self):
         lines = [make_line(i, loc_cue="room") for i in range(10)]
-        result = segment_scenarios(lines, SegmentConfig())
+        result = segment_scenarios(lines, SegmentConfig(use_embeddings=False))
 
         assert len(result.scenarios) == 1
         assert result.scenarios[0].line_start == 0
@@ -243,7 +254,7 @@ class TestSegmentScenarios:
                 [make_line(5, scene_break=True, loc_cue="hall")] + \
                 [make_line(i, loc_cue="hall") for i in range(6, 10)]
 
-        result = segment_scenarios(lines, SegmentConfig())
+        result = segment_scenarios(lines, SegmentConfig(use_embeddings=False))
 
         assert len(result.scenarios) == 2
         assert result.scenarios[0].line_start == 0
@@ -253,14 +264,14 @@ class TestSegmentScenarios:
 
     def test_location_changes_create_scenarios(self):
         lines = [
-            make_line(i, loc_cue="room") for i in range(3)
+            make_line(i, loc_cue="room", loc_inherited=False) for i in range(3)
         ] + [
-            make_line(i, loc_cue="hall") for i in range(3, 6)
+            make_line(i, loc_cue="hall", loc_inherited=False) for i in range(3, 6)
         ] + [
-            make_line(i, loc_cue="garden") for i in range(6, 9)
+            make_line(i, loc_cue="garden", loc_inherited=False) for i in range(6, 9)
         ]
 
-        result = segment_scenarios(lines, SegmentConfig())
+        result = segment_scenarios(lines, SegmentConfig(use_embeddings=False))
 
         assert len(result.scenarios) == 3
         assert result.scenarios[0].loc_cue == "room"
@@ -277,7 +288,7 @@ class TestSegmentScenarios:
             speaker = speakers[(i // 2) % len(speakers)]
             lines.append(make_line(i, speaker_id=speaker, loc_cue="room"))
 
-        config = SegmentConfig(
+        config = SegmentConfig(use_embeddings=False, 
             min_segment_lines=3,
             character_presence_change=True,
             presence_window=1,
@@ -296,7 +307,7 @@ class TestSegmentScenarios:
             make_line(1, loc_cue="library", time_cue=TimeOfDay.MORNING, speaker_id="char_1"),
             make_line(2, loc_cue="library", time_cue=TimeOfDay.MORNING, speaker_id="char_2"),
         ]
-        result = segment_scenarios(lines, SegmentConfig())
+        result = segment_scenarios(lines, SegmentConfig(use_embeddings=False))
 
         sc = result.scenarios[0]
         assert sc.loc_cue == "library"
@@ -309,7 +320,7 @@ class TestSegmentScenarios:
             make_line(1, scene_break=True, loc_cue="hall"),
             make_line(2, loc_cue="hall"),
         ]
-        result = segment_scenarios(lines, SegmentConfig())
+        result = segment_scenarios(lines, SegmentConfig(use_embeddings=False))
 
         assert result.line_to_scenario[0] == result.scenarios[0].id
         assert result.line_to_scenario[1] == result.scenarios[1].id
@@ -320,7 +331,7 @@ class TestSegmentScenarios:
             make_line(0, loc_cue="room"),
             make_line(1, scene_break=True, loc_cue="hall"),
         ]
-        result = segment_scenarios(lines, SegmentConfig())
+        result = segment_scenarios(lines, SegmentConfig(use_embeddings=False))
 
         sc0 = result.get_scenario(0)
         sc1 = result.get_scenario(1)
@@ -339,7 +350,7 @@ class TestEventGrouping:
     def test_chapter_grouping(self):
         # All same chapter -> one event
         lines = [make_line(i, loc_cue=f"loc_{i}") for i in range(10)]
-        result = segment_scenarios(lines, SegmentConfig(event_grouping="chapter"))
+        result = segment_scenarios(lines, SegmentConfig(event_grouping="chapter", use_embeddings=False))
 
         assert len(result.events) == 1
         assert len(result.events[0].scenario_ids) == len(result.scenarios)
@@ -360,7 +371,7 @@ class TestEventGrouping:
             make_line(0, loc_cue="library", time_cue=TimeOfDay.MORNING),
             make_line(1, scene_break=True, loc_cue="hall", time_cue=TimeOfDay.NIGHT),
         ]
-        result = segment_scenarios(lines, SegmentConfig())
+        result = segment_scenarios(lines, SegmentConfig(use_embeddings=False))
 
         assert len(result.events) == 1
         # Event name should include location
@@ -373,26 +384,31 @@ class TestEventGrouping:
 
 class TestSegmentConfig:
     def test_defaults(self):
+        # Test dataclass defaults (match pipeline1.yaml)
         config = SegmentConfig()
         assert config.scene_break_boundary is True
-        assert config.time_change_boundary is True
+        assert config.chapter_boundary is True
         assert config.location_change_boundary is True
-        assert config.pov_change_boundary is True
-        assert config.character_presence_change is True
+        assert config.time_change_boundary is False
+        assert config.pov_change_boundary is False
+        assert config.character_presence_change is False
         assert config.presence_window == 5
         assert config.presence_jaccard_threshold == 0.3
-        assert config.use_embeddings is False
+        assert config.use_embeddings is True  # default matches pipeline1.yaml
         assert config.min_segment_lines == 3
         assert config.event_grouping == "chapter"
 
     def test_custom_config(self):
+        # Test overriding defaults for fast tests
         config = SegmentConfig(
+            use_embeddings=False,
             scene_break_boundary=False,
             presence_window=10,
             presence_jaccard_threshold=0.5,
             min_segment_lines=5,
         )
         assert config.scene_break_boundary is False
+        assert config.use_embeddings is False
         assert config.presence_window == 10
         assert config.presence_jaccard_threshold == 0.5
         assert config.min_segment_lines == 5
