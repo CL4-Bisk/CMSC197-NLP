@@ -178,8 +178,8 @@ OPTIONAL_QUOTE_PAIRS: dict[str, str] = {
     # "〈": "〉",      # 〈 〉 - Chinese angle brackets, not dialogue
 }
 
-# Default set used by pipeline (safe pairs only)
-ALL_QUOTE_PAIRS: dict[str, str] = {**DEFAULT_QUOTE_PAIRS, **CJK_QUOTE_PAIRS}
+# Default set used by pipeline (all standard pairs)
+ALL_QUOTE_PAIRS: dict[str, str] = {**DEFAULT_QUOTE_PAIRS, **CJK_QUOTE_PAIRS, **OPTIONAL_QUOTE_PAIRS}
 
 
 # --------------------------------------------------------------------------- #
@@ -198,6 +198,11 @@ SCENE_BREAK_PATTERNS: tuple[str, ...] = (
     r"^\s*===\s*$",              # ===
     r"^\s*\+\+\+\s*$",           # +++
     r"^\s*[◆◇◆◇◆]\s*$",         # ◆◇◆◇◆
+    r"^\s*[※★✱✲✳]{3,}\s*$",  # ※※※, ★★★, ✱✱✱, ✲✲✲, ✳✳✳ (contiguous)
+    r"^\s*(?:[※★✱✲✳]\s*){3,}$",  # ※ ※ ※, ★ ★ ★, etc. (spaced, 3+ symbols)
+    r"^\s*[-=~*+#◆◇※★✱✲✳]{3,}\s*$",  # General: short line of only symbols/whitespace with 3+ symbols
+    # Single decorative symbols used as scene breaks (Royal Road, etc.)
+    r"^\s*[\*⁂※•·]\s*$",
 )
 
 # --------------------------------------------------------------------------- #
@@ -360,6 +365,23 @@ PRONOUNS: frozenset[str] = frozenset({
     # 3rd person
     "he", "she", "they", "him", "her", "them", "his", "hers", "theirs",
     "himself", "herself", "themselves", "it", "its", "itself",
+})
+
+# Pronouns that should NEVER become character or narrator names
+# This stoplist prevents function words from being mistaken for names
+PRONOUN_STOPLIST: frozenset[str] = frozenset({
+    # 1st person
+    "i", "me", "my", "mine", "myself", "we", "us", "our", "ours", "ourselves",
+    "i'm", "i'd", "i'll", "i've",
+    # 2nd person
+    "you", "your", "yours", "yourself", "yourselves",
+    # 3rd person
+    "he", "she", "they", "him", "her", "them", "his", "hers", "theirs",
+    "himself", "herself", "themselves", "it", "its", "itself",
+    # Common contractions
+    "he's", "she's", "it's", "they're", "we're", "you're",
+    "he'd", "she'd", "it'd", "they'd", "we'd", "you'd",
+    "he'll", "she'll", "it'll", "they'll", "we'll", "you'll",
 })
 
 # Common Chinese surnames (for name convention detection)

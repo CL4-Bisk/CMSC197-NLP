@@ -23,6 +23,8 @@ from src.converter.constants import (
     COMMON_CHINESE_SURNAMES,
     COMPOUND_CHINESE_SURNAMES,
     PRONOUNS,
+    PRONOUN_STOPLIST,
+    DEFAULT_ATTRIBUTION_VERBS,
 )
 from src.converter.models import (
     Chapter,
@@ -38,6 +40,7 @@ from src.converter.quotes import (
     count_i_speech_tags_outside_quotes,
     count_tokens_outside_quotes,
 )
+from src.converter.model_manager import get_model, release_model
 
 
 # --------------------------------------------------------------------------- #
@@ -51,13 +54,27 @@ def _stable_id(name: str) -> str:
 def _strip_titles(name: str, prefixes: tuple[str, ...]) -> str:
     result = name.strip()
     lower = result.lower()
-    # Strip leading possessives: 's, ’s, 's, ’s
-    if re.match(r"^['’]s\s+", lower):
-        result = re.sub(r"^['’]s\s+", "", result)
+    # Strip leading possessives: ‘s, ’s, ‘s, ’s
+    if re.match(r"^[‘’]s\s+", lower):
+        result = re.sub(r"^[‘’]s\s+", "", result)
         lower = result.lower()
+
+    # Prefixes that are common surnames - don’t strip when capitalized at start of name
+    # These appear in title_prefixes but are also common Korean/Chinese surnames
+    surname_prefixes = {"son", "daughter", "father", "mother", "brother", "sister",
+                        "uncle", "aunt", "grandfather", "grandmother", "cousin"}
+
     for prefix in sorted(prefixes, key=len, reverse=True):
         if lower.startswith(prefix + " "):
-            # Special handling for "the": only strip if it's clearly an article
+            # Don’t strip common surname prefixes when they appear capitalized at start
+            # e.g., "Son Jinwook" -> keep "Son" as surname, don’t strip as title
+            # But DO strip "son jinwook" (lowercase) as title prefix
+            if prefix in surname_prefixes:
+                # Check if original name starts with capitalized prefix (Title Case)
+                if result[:len(prefix)][0].isupper() and result[len(prefix)] == " ":
+                    # Capitalized at start - likely a surname, not a title
+                    continue
+            # Special handling for "the": only strip if it’s clearly an article
             # before a full name (at least 2 tokens remaining), not a title like "The Doctor"
             if prefix == "the":
                 remaining = result[len(prefix) + 1:].strip()
@@ -66,6 +83,10 @@ def _strip_titles(name: str, prefixes: tuple[str, ...]) -> str:
                     continue
             return result[len(prefix) + 1:].strip()
         if lower == prefix:
+            # Don’t strip common surname prefixes when capitalized as exact match
+            # e.g., "Son" -> keep as surname, don’t strip to empty
+            if prefix in surname_prefixes and result and result[0].isupper():
+                continue
             return ""
     return result
 
@@ -132,13 +153,14 @@ def _is_likely_name(token_text: str) -> bool:
     return True
 
 def _load_spacy_ner(model: Literal["en_core_web_trf", "en_core_web_sm"] = "en_core_web_sm"):
-    import spacy
+    model_key = "spacy_trf" if model == "en_core_web_trf" else "spacy_sm"
     try:
-        return spacy.load(model)
-    except OSError:
+        return get_model(model_key)
+    except Exception as e:
         raise RuntimeError(
-            f"spaCy model '{model}' not found. Run: python -m spacy download {model}"
-        )
+            f"Failed to load spaCy model '{model}': {e}. "
+            f"Fix: python -m spacy download {model}"
+        ) from e
 
 
 def _extract_entities_from_chapter(
@@ -274,29 +296,14 @@ def _extract_proper_nouns_from_chapter(
 # --------------------------------------------------------------------------- #
 
 def _load_fastcoref(model_name: str = "fastcoref"):
+    model_key = "lingmess" if model_name == "lingmess" else "fastcoref"
     try:
-        import fastcoref
-        import fastcoref.coref_models.modeling_fcoref as mf
-
-        # Monkey-patch for transformers 5.x compatibility
-        # FCorefModel inherits from BertPreTrainedModel which has _tied_weights_keys
-        # but transformers 5.x expects all_tied_weights_keys
-        @property
-        def all_tied_weights_keys(self):
-            twk = getattr(self, '_tied_weights_keys', None)
-            if twk is None:
-                return {}
-            if isinstance(twk, set):
-                return {k: None for k in twk}
-            return twk
-
-        mf.FCorefModel.all_tied_weights_keys = all_tied_weights_keys
-
-        return fastcoref.LingMessCoref() if model_name == "lingmess" else fastcoref.FCoref()
-    except ImportError:
-        return None
-    except Exception:
-        return None
+        return get_model(model_key)
+    except Exception as e:
+        raise RuntimeError(
+            f"Failed to load coreference model '{model_name}': {e}. "
+            f"Fix: pip install -e . (includes fastcoref) or use --config configs/pipeline1_light.yaml"
+        ) from e
 
 
 # --------------------------------------------------------------------------- #
@@ -1050,14 +1057,122 @@ def _extract_narration_text(chapters: list[Chapter]) -> tuple[str, list[tuple[in
     return "\n\n".join(narration_parts), para_info
 
 
-def _count_fp_paragraphs(narration_text: str) -> tuple[int, int]:
-    """Count narration paragraphs containing first-person pronouns."""
+def _count_fp_paragraphs(narration_text: str, para_info: list[tuple[int, int, int]] | None = None) -> tuple[int, int]:
+    """Count narration paragraphs containing first-person pronouns.
+
+    If para_info is provided, counts unique original paragraphs (by chapter_idx, para_idx)
+    that contain first-person pronouns, rather than counting split narration parts.
+    This avoids over-counting when a single original paragraph has multiple narration spans
+    (e.g., split by dialogue quotes).
+
+    Attribution-only fragments (e.g., "Lin Feng said.", "he said.") are excluded by checking
+    whether the narration span consists PRIMARILY of an attribution pattern (name/pronoun +
+    attribution verb), not merely by starting/ending with one. This avoids excluding
+    sentences like "Said nothing, I left." or "I said nothing." while still excluding
+    pure tags like "Lin Feng said." or "he said.".
+
+    The pattern specifically matches THIRD-PERSON attribution tags (name/he/she/they + verb)
+    and excludes first-person ("I said") which in narration is legitimate first-person content,
+    not an attribution tag.
+    """
     import re
     fp_pattern = re.compile(r'\b(I|me|my|mine|myself|I\'m|I\'d|I\'ll|I\'ve)\b', re.IGNORECASE)
+    # Build attribution verb regex
+    sorted_verbs = sorted(DEFAULT_ATTRIBUTION_VERBS, key=len, reverse=True)
+    escaped = [re.escape(v) for v in sorted_verbs]
+    attrib_verb_regex = r"\b(" + "|".join(escaped) + r")\b"
+    # Third-person pronouns and capitalized names (for subject position)
+    third_person = r"(?:he|she|they|him|her|them|his|hers|theirs)"
+    name = r"(?:[A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)"
+    subject = rf"(?:{name}|{third_person})"
+    # Minimal attribution: (3rd-person-subject + verb) OR (verb + 3rd-person-subject)
+    # Must use single f-string for both alternatives to interpolate {subject} in both
+    minimal_attrib_pattern = re.compile(
+        rf'^\s*(?:{subject}\s+)?(?:' + attrib_verb_regex + r')\b\s*[.!?]?\s*$'
+        rf'|^\s*(?:' + attrib_verb_regex + r')\b\s+' + subject + r'\s*[.!?]?\s*$',
+        re.IGNORECASE
+    )
+
+    def is_attribution_fragment(text: str) -> bool:
+        """Check if a narration span is an attribution-only fragment.
+
+        An attribution fragment is a short span that matches a minimal attribution pattern
+        (third-person name/pronoun + verb, or verb + third-person name/pronoun) and contains
+        little other content. This excludes "Lin Feng said.", "he said.", "said Lin" but NOT
+        "I said", "I nodded.", "Said nothing, I left.", or first-person narration.
+        """
+        stripped = text.strip()
+        if not stripped:
+            return True
+        # Check if the entire span matches a minimal attribution pattern
+        if minimal_attrib_pattern.match(stripped):
+            # Additional check: the span should be short and not contain other clauses
+            # (e.g., "Said nothing, I left" has a comma and second clause)
+            if ',' in stripped or ';' in stripped or len(stripped) > 80:
+                return False
+            return True
+        return False
+
+    if para_info is not None:
+        narration_parts = narration_text.split("\n\n")
+        fp_paragraphs: set[tuple[int, int]] = set()
+        total_paragraphs: set[tuple[int, int]] = set()
+        for i, part in enumerate(narration_parts):
+            if i < len(para_info):
+                ch_idx, para_idx, _ = para_info[i]
+                stripped = part.strip()
+                # Exclude attribution-only fragments structurally
+                if not is_attribution_fragment(stripped):
+                    total_paragraphs.add((ch_idx, para_idx))
+                    if fp_pattern.search(stripped):
+                        fp_paragraphs.add((ch_idx, para_idx))
+        return len(fp_paragraphs), len(total_paragraphs)
+
+    # Fallback: old behavior (split on double newline)
     paragraphs = narration_text.split("\n\n")
-    total = len([p for p in paragraphs if p.strip()])
-    with_fp = sum(1 for p in paragraphs if p.strip() and fp_pattern.search(p))
+    total = len([p for p in paragraphs if p.strip() and not is_attribution_fragment(p)])
+    with_fp = sum(1 for p in paragraphs if p.strip() and not is_attribution_fragment(p) and fp_pattern.search(p))
     return with_fp, total
+
+
+def _filter_mentions_to_narration(
+    mentions: list[Mention],
+    chapters: list[Chapter],
+) -> list[Mention]:
+    """Filter mentions to only those in narration (outside quotes)."""
+    # Build a list of (chapter, paragraph, char_start, char_end) for narration spans
+    # Paragraph doesn't have char_start, so we track cumulative character offset per chapter
+    narration_spans = []
+    for ch in chapters:
+        # Track character offset within the chapter
+        char_offset = 0
+        for para in ch.paragraphs:
+            mask = build_quote_mask(para.text)
+            in_narration = False
+            span_start = None
+            for i, is_quote in enumerate(mask):
+                if not is_quote and not in_narration:
+                    in_narration = True
+                    span_start = i
+                elif is_quote and in_narration:
+                    in_narration = False
+                    # Span in paragraph-relative coordinates (offset from chapter start)
+                    narration_spans.append((ch.index, para.index, char_offset + span_start, char_offset + i - 1))
+                    span_start = None
+            if in_narration and span_start is not None:
+                narration_spans.append((ch.index, para.index, char_offset + span_start, char_offset + len(para.text) - 1))
+            # Advance character offset by paragraph length + 1 (for newline)
+            char_offset += len(para.text) + 1
+
+    filtered = []
+    for m in mentions:
+        # Check if mention is in any narration span
+        for ch_idx, para_idx, n_start, n_end in narration_spans:
+            if (m.chapter == ch_idx and m.paragraph == para_idx
+                and m.char_start >= n_start and m.char_end <= n_end):
+                filtered.append(m)
+                break
+    return filtered
 
 
 def _identify_pov_character(
@@ -1069,26 +1184,33 @@ def _identify_pov_character(
     """
     Identify the POV character from mentions in narration.
     Returns character ID or None.
+    
+    Priority order:
+    1. Character with most first-person pronoun resolutions in NARRATION (coref)
+    2. Character with most name mentions in narration (if few/no FP pronouns)
+    3. First mentioned character in narration
     """
     if not characters:
         return None
 
-    if method == "first_person_pronoun" and all_mentions:
-        # Count first-person pronoun mentions resolved to each character
-        # The narrator character should have the most "I/me/my" pronouns in narration
-        fp_pronoun_counts: dict[str, int] = {}
-        for m in all_mentions:
+    # Filter mentions to narration only
+    narration_mentions = _filter_mentions_to_narration(all_mentions, chapters) if all_mentions else []
+
+    # Track both FP pronoun resolutions and name mentions in narration
+    fp_pronoun_counts: dict[str, int] = {}
+    name_mention_counts: dict[str, int] = {}
+    first_mention_order: list[str] = []  # Track order of first mention
+
+    if narration_mentions:
+        # Count first-person pronoun mentions resolved to each character (IN NARRATION ONLY)
+        for m in narration_mentions:
             if m.is_pronoun and m.resolved_to:
                 fp_text = m.text.lower()
                 if fp_text in {"i", "me", "my", "mine", "myself", "i'm", "i'd", "i'll", "i've"}:
                     fp_pronoun_counts[m.resolved_to] = fp_pronoun_counts.get(m.resolved_to, 0) + 1
 
-        if fp_pronoun_counts:
-            return max(fp_pronoun_counts, key=fp_pronoun_counts.get)
-
-    # Fallback: count narration mentions per character (by name)
-    mention_counts: dict[str, int] = {}
-
+    # Count name mentions in narration (for fallback)
+    seen_first_mention = set()
     for ch in chapters:
         for para in ch.paragraphs:
             mask = build_quote_mask(para.text)
@@ -1097,30 +1219,45 @@ def _identify_pov_character(
             if not narration_text.strip():
                 continue
 
+            narration_lower = narration_text.lower()
+            
             for char in characters:
                 for alias in char.aliases:
-                    if alias.lower() in narration_text.lower():
-                        mention_counts[char.id] = mention_counts.get(char.id, 0) + 1
+                    alias_lower = alias.lower()
+                    if alias_lower in narration_lower:
+                        name_mention_counts[char.id] = name_mention_counts.get(char.id, 0) + 1
+                        # Track first mention order
+                        if char.id not in seen_first_mention:
+                            seen_first_mention.add(char.id)
+                            first_mention_order.append(char.id)
 
-    if not mention_counts:
-        return None
+    # Priority 1: Character with most first-person pronoun resolutions IN NARRATION
+    # But validate: the narrator should also be mentioned frequently by name in narration
+    # AND have enough FP pronouns to be reliable (coref unreliable with very few FP pronouns)
+    narrator_candidate = None
+    total_fp_pronouns = sum(fp_pronoun_counts.values()) if fp_pronoun_counts else 0
 
-    if method == "most_mentioned":
-        return max(mention_counts, key=mention_counts.get)
-    elif method == "first_mentioned":
-        for ch in chapters:
-            for para in ch.paragraphs:
-                mask = build_quote_mask(para.text)
-                narration_text = "".join(para.text[i] for i in range(len(para.text)) if not mask[i])
-                if not narration_text.strip():
-                    continue
-                for char in characters:
-                    for alias in char.aliases:
-                        if alias.lower() in narration_text.lower():
-                            return char.id
+    if fp_pronoun_counts and total_fp_pronouns >= 5:
+        valid_fp = {cid: count for cid, count in fp_pronoun_counts.items()
+                   if any(c.id == cid for c in characters)}
+        if valid_fp:
+            narrator_candidate = max(valid_fp, key=valid_fp.get)
+            # Validate: check if this candidate is also prominently mentioned by name in narration
+            candidate_name_mentions = name_mention_counts.get(narrator_candidate, 0)
+            max_name_mentions = max(name_mention_counts.values()) if name_mention_counts else 0
 
+            # If candidate has very few name mentions compared to the top-mentioned character,
+            # the coref is likely wrong (e.g., "I" in dialogue resolved to wrong character)
+            if max_name_mentions > 0 and candidate_name_mentions < max_name_mentions * 0.3:
+                # Coref likely unreliable - fall through to name-based detection
+                narrator_candidate = None
+
+    if narrator_candidate:
+        return narrator_candidate
+
+    # No FP pronouns in narration → no first-person narrator
+    # POV character detection happens in Stage 3/7 via explicit cues
     return None
-
 
 def _detect_narrator(
     chapters: list[Chapter],
@@ -1134,6 +1271,7 @@ def _detect_narrator(
     Analyzes narration text (outside quotes) for:
     1. First-person pronoun rate per 100 tokens
     2. Ratio of narration paragraphs containing first-person pronouns
+    3. (Optional) Character who says "I said/asked" in dialogue tags
 
     If thresholds met, identifies the POV character from narration mentions
     and returns their character ID (to be marked with is_narrator=True).
@@ -1148,7 +1286,7 @@ def _detect_narrator(
         return None
 
     # Extract narration text only
-    narration_text, _ = _extract_narration_text(chapters)
+    narration_text, para_info = _extract_narration_text(chapters)
 
     if not narration_text.strip():
         return None
@@ -1160,15 +1298,25 @@ def _detect_narrator(
     rate_signal = rate_per_100 >= narrator_cfg.min_fp_rate_per_100
 
     # Signal 2: Ratio of narration paragraphs with first-person pronouns
-    fp_paras, total_paras = _count_fp_paragraphs(narration_text)
+    fp_paras, total_paras = _count_fp_paragraphs(narration_text, para_info)
     para_ratio = fp_paras / total_paras if total_paras > 0 else 0.0
     para_signal = para_ratio >= narrator_cfg.min_fp_paragraph_ratio
 
-    # Combine signals
+    # Signal 3: Check if any character speaks "I said/asked" in dialogue tags
+    # This is a strong indicator for 1st-person narrators who use "I said"
+    dialogue_fp_char_id = _find_dialogue_first_person_character(chapters, characters)
+    dialogue_signal = dialogue_fp_char_id is not None
+
+    # Combine signals:
+    # - require_both_signals=True: BOTH narration signals (rate AND para) must pass
+    #   Dialogue signal is independent - if it passes, narrator is detected
+    #   (1st-person narrators often use "I said" in dialogue tags)
+    # - require_both_signals=False: Either narration signal OR dialogue signal passes
     if narrator_cfg.require_both_signals:
-        narrator_detected = rate_signal and para_signal
+        narration_signals_pass = rate_signal and para_signal
+        narrator_detected = narration_signals_pass or dialogue_signal
     else:
-        narrator_detected = rate_signal or para_signal
+        narrator_detected = rate_signal or para_signal or dialogue_signal
 
     if not narrator_detected:
         return None
@@ -1176,7 +1324,64 @@ def _detect_narrator(
     # Identify POV character from narration mentions
     pov_char_id = _identify_pov_character(chapters, characters, narrator_cfg.pov_identification, all_mentions)
 
+    # If POV identification failed (no coref FP resolutions), fall back to name-based identification
+    # This handles cases where narrator signals pass but coref doesn't resolve "I" to a character
+    if pov_char_id is None:
+        # Compute name mention counts in narration for fallback
+        name_mention_counts: dict[str, int] = {}
+        for ch in chapters:
+            for para in ch.paragraphs:
+                mask = build_quote_mask(para.text)
+                narration_text = "".join(para.text[i] for i in range(len(para.text)) if not mask[i])
+                if not narration_text.strip():
+                    continue
+                narration_lower = narration_text.lower()
+                for char in characters:
+                    for alias in char.aliases:
+                        alias_lower = alias.lower()
+                        if alias_lower in narration_lower:
+                            name_mention_counts[char.id] = name_mention_counts.get(char.id, 0) + 1
+
+        if name_mention_counts:
+            # Most mentioned by name in narration = likely POV character
+            pov_char_id = max(name_mention_counts, key=name_mention_counts.get)
+
+    # If dialogue signal found a character but POV identification failed, use dialogue character
+    if pov_char_id is None and dialogue_signal:
+        pov_char_id = dialogue_fp_char_id
+
     return pov_char_id
+
+
+def _find_dialogue_first_person_character(
+    chapters: list[Chapter],
+    characters: list[Character],
+) -> Optional[str]:
+    """
+    Find character who uses "I said/asked/replied" in dialogue tags.
+    This is a strong indicator of the 1st-person narrator.
+
+    Uses count_i_speech_tags_outside_quotes which properly masks quoted text.
+    """
+    from src.converter.quotes import count_i_speech_tags_outside_quotes
+
+    # Combine all text from chapters
+    full_text = ""
+    for ch in chapters:
+        for para in ch.paragraphs:
+            full_text += para.text + "\n\n"
+
+    # Count "I said/asked" patterns OUTSIDE quotes using proper quote masking
+    tag_count = count_i_speech_tags_outside_quotes(full_text)
+
+    if tag_count >= 2:
+        # Multiple "I said/asked" tags strongly indicate 1st-person narrator
+        # Return the most likely narrator (first non-role character)
+        for char in characters:
+            if char.kind not in {"role"}:
+                return char.id
+
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -1207,6 +1412,9 @@ def build_inventory(
         key = _normalize_for_matching(mention.text, prefixes)
         if not key:
             continue
+        # Skip pronouns and function words that should never be character names
+        if key in PRONOUN_STOPLIST:
+            continue
         if key not in char_map:
             stripped = _strip_titles(mention.text, prefixes)
             canonical = stripped if stripped else mention.text
@@ -1221,6 +1429,10 @@ def build_inventory(
 
     characters = list(char_map.values())
 
+    # Release spaCy model after NER - no longer needed
+    ner_model_key = "spacy_trf" if config.ner_model == "spacy_trf" else "spacy_sm"
+    release_model(ner_model_key)
+
     # 3. Coreference resolution (optional)
     if config.coref_model != "none":
         coref = _load_fastcoref("lingmess" if config.coref_model == "lingmess" else "fastcoref")
@@ -1232,6 +1444,10 @@ def build_inventory(
                         char.add_mention(cm)
                         break
                 all_mentions.append(cm)
+
+        # Release coref model after resolution - no longer needed
+        coref_model_key = "lingmess" if config.coref_model == "lingmess" else "fastcoref"
+        release_model(coref_model_key)
 
     # 4. Role extraction
     role_mentions = _extract_role_mentions(chapters, role_patterns)
