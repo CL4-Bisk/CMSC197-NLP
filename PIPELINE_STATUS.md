@@ -39,7 +39,7 @@ Out: chapters → paragraphs, with `scene_break_before` and the drop log.
 
 In: Corpus A.
 Does:
-- ✅ Run NER for names (spaCy `en_core_web_trf`/`sm`; PERSON/PER only) — **default: spacy_trf**
+- ✅ Run NER for names (spaCy `en_core_web_trf`/`sm`; PERSON/PER only) — **default: spacy_sm**; `spacy_trf` is the best-config option
 - ⚠️ Optionally run coref (fastcoref/lingmess) — implemented; **default: fastcoref**; fails fast with clear error if missing
 - ✅ Merge aliases after stripping titles (including `Dr.`/`Mr.`/`Prof.` etc.) — [`constants.py:116-142`](src/converter/constants.py#L116-L142)
 - ✅ **No surname-only or first-token merging** for Chinese names (convention-aware)
@@ -115,13 +115,13 @@ In: annotated B lines.
 Does:
 - ✅ Parse tags both before and after the quote, within the paragraph (pre, post, internal, colon)
 - ✅ Pick the nearest grammatical subject from tag text (fuzzy match to registry)
-- ✅ Use coref (pronoun at dialogue start → last speaker) and alternation as fallbacks
+- ✅ Use same-quote-group pronoun tags and alternation as fallbacks; pronouns in dialogue content do not determine the speaker
 - ✅ Send low-confidence lines to UNKNOWN (min_confidence=0.7 default)
-- ✅ Give monologue lines a speaker too (via attribution tag or coref)
-- ⚠️ **Pronoun resolution in dialogue tags BROKEN** — "he said", "she replied", "I asked" fall back to nearest narration character instead of dialogue history coref; narrator "I said" not resolved via `is_narrator` flag
+- ✅ Give monologue lines a speaker when an attribution tag or same-group pronoun tag resolves
+- ⚠️ Ambiguous dialogue-tag pronouns outside their quote group are not confidently resolved; they may remain unknown (or use nearby narration at the configured threshold)
 
 Modules: `c4_speakers.py` (replaces second half of old `characters.py`); optional LLM client (stubbed, not implemented).
-Out: speaker_id or `UNKNOWN`, speaker_conf, speaker_method (`tag` | `coref` | `nearest` | `alternation` | `context` | `unknown`).
+Out: speaker_id or `UNKNOWN`, speaker_conf, speaker_method (`tag` | `coref_tag` | `nearest` | `alternation` | `context` | `unknown`).
 
 ---
 
@@ -240,7 +240,7 @@ Config: `exporter.auto_split_long_lines: true` (default), `exporter.dialogue_box
 All stages configured via YAML. Loaded by `config.py` into typed `PipelineConfig` dataclasses. Unknown keys warn.
 
 **Default config (`pipeline1.yaml`) — transformer models:**
-- `ner_model: spacy_trf` (requires `en_core_web_trf` ~440 MB)
+- `ner_model: spacy_sm` (best-config override: `spacy_trf`, requires `en_core_web_trf` ~440 MB)
 - `coref_model: fastcoref` (requires fastcoref model ~350 MB)
 - `emotions.model: distilroberta` (requires transformers model ~250 MB)
 - `segment.use_embeddings: true` (requires sentence-transformers ~90 MB)
@@ -359,14 +359,14 @@ python main.py path/to/novel.txt --stage 7   # Stages 0–7 (max validated)
 - Inheritance + hard reset at scene breaks
 
 ### 6. Stage 4: Speaker Attribution
-- Cascade of 5 strategies: explicit tag → coref → nearest → alternation → context
+- Cascade: explicit tag → same-group pronoun tag → nearest → alternation → context
 - Confidence scoring with configurable threshold (default 0.7)
 - Full lineage preserved (AttributedLine → CuedLine → RawLine)
 - LLM fallback gated by config
 
 ### 7. Stage 5: Dialogue Normalization
 - **D1 Rule-based:** Hybrid classification (italic heuristic: word_count ≥ 3 OR ends with punctuation)
-- **Two-pass quote merging:** Pass 1: group_id (scene-break-aware), Pass 2: adjacent same-speaker (raw.quoted guard)
+- **Two-pass quote merging:** Pass 1: group_id (scene-break-aware), Pass 2: adjacent explicit same-speaker lines in the same paragraph (raw.quoted guard)
 - **Tag stripping:** Attribution tags preserved in `stripped_tag`
 - **Scene-break awareness:** Groups split at scene breaks; Pass 2 checks original attributed indices
 - **D2 LLM stub:** Config-gated (`llm_fallback`), returns `rewritten=False`

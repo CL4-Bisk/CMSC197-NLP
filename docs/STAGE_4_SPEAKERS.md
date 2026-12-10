@@ -5,7 +5,7 @@
 **Input:** `list[CuedLine]` (Corpus C) + `CharacterInventory` (`characters`, `registry`)  
 **Output:** `list[AttributedLine]` (Corpus D) — adds `speaker_id`, `speaker_conf`, `speaker_method`  
 **Externals:** `rapidfuzz` (for tag parsing)  
-**Purpose:** Assign speakers via cascade: explicit tags → coref (pronouns) → nearest narration mention → alternation (2 speakers) → context fallback → LLM (stubbed). Filters by `min_confidence`.  
+**Purpose:** Assign speakers via explicit tags, quote-group pronoun tags, nearby narration, alternation, and context fallback. Filters assignments by `min_confidence`; a pronoun in dialogue text alone is not speaker evidence.
 **Outputs to:** Stage 5 (c5_dialogue) — `speaker_id`/`conf`/`method` for classification, `group_id`/`tag_of` for quote merging
 
 ---
@@ -57,16 +57,15 @@ Corpus C (CuedLine) + CharacterInventory
 ┌─────────────────────────────────────────────────────────┐
 │ For each CuedLine (dialogue only):                      │
 │ 1. Check explicit attribution tag (group_id / tag_of)  │
-│    → Parse tag text for speaker name or pronoun        │
-│ 2. If no tag: check if dialogue starts with pronoun    │
-│    → Resolve to last_speakers (coref)                  │
-│ 3. If no pronoun: search back for nearest character    │
+│    → Parse an explicit speaker name                    │
+│    → Resolve pronouns only within the same quote group │
+│ 2. If unresolved: search back for nearest character    │
 │    → In narration lines within attribution_window      │
-│ 4. If no nearest: check alternation pattern            │
+│ 3. If no nearest: check alternation pattern            │
 │    → Two speakers alternating? Use the other           │
-│ 5. If still none: fallback to recent context mention   │
-│ 6. Apply min_confidence threshold                       │
-│ 7. Update last_speakers history                         │
+│ 4. If still none: fallback to recent context mention   │
+│ 5. Apply min_confidence threshold                       │
+│ 6. Update last_speakers history                         │
 └─────────────────────────────────────────────────────────┘
          │
          ▼
@@ -89,7 +88,7 @@ list[AttributedLine]  ← Corpus D
 | Post-quote | `"Hello," Lin Feng said.` | `post` |
 | Internal | `"Hello," he said, "world."` | `pre` on second quote |
 | Colon | `Lin Feng: "Hello."` | `colon` |
-| Pronoun | `He said, "Hello."` | `pre` (pronoun) |
+| Pronoun | `"Hello," he said.` | `post` (pronoun tag) |
 
 **Parsing logic:**
 ```python
@@ -97,28 +96,20 @@ list[AttributedLine]  ← Corpus D
 1. "Name verb" → extract Name (pre-quote)
 2. "verb Name" → extract Name (post-quote)
 3. "Name:" → extract Name (colon)
-4. "He/She/They verb" → resolve to last_speaker (coref_tag)
+4. "He/She/They verb" → resolve only from an already-attributed line in the same quote group; otherwise low-confidence/nearest fallback
 ```
 
 **Fuzzy matching:** Extracted name → `CharacterInventory.registry` using `rapidfuzz` (threshold 80)
 
-**Confidence:** 0.95 (0.9 for pronoun tags)
+**Confidence:** Explicit names 0.95; same-group pronoun tags 0.95. A pronoun tag resolved only from the previous speaker history gets 0.6 and is UNKNOWN under the default 0.7 threshold.
 
 ---
 
-### Strategy 2: Coreference (`coref`)
+### Pronoun Evidence
 
-**Trigger:** Dialogue text starts with pronoun (`he`, `she`, `they`, `him`, `her`, `them`)
+Pronouns at the start of quoted dialogue (for example, `"He knew it was true."`) are part of the character's utterance and do not identify who is speaking. The speaker resolver therefore does not assign `coref` from dialogue text.
 
-**Resolution:** Use `last_speakers[-1]` (most recent attributed speaker)
-
-**Confidence:** 0.85
-
-**Note:** Only triggers if no explicit tag found.
-
----
-
-### Strategy 3: Nearest Named Character (`nearest`)
+### Strategy 2: Nearest Named Character (`nearest`)
 
 **Search:** Backward through `attribution_window` lines (default 3)
 
@@ -130,7 +121,7 @@ list[AttributedLine]  ← Corpus D
 
 ---
 
-### Strategy 4: Alternation Heuristic (`alternation`)
+### Strategy 3: Alternation Heuristic (`alternation`)
 
 **Trigger:** No other strategy succeeded + `use_alternation=True` + ≥2 recent speakers
 
@@ -148,7 +139,7 @@ if len(recent_chars) == 2:
 
 ---
 
-### Strategy 5: Context Fallback (`context`)
+### Strategy 4: Context Fallback (`context`)
 
 **Search:** Backward through `attribution_window` lines
 
@@ -203,7 +194,7 @@ class AttributedLine:
     cued_line: CuedLine              # Full chain back to RawLine
     speaker_id: Optional[str] = None  # Character.id or None
     speaker_conf: float = 0.0         # Confidence score
-    speaker_method: Optional[str] = None  # "tag" | "coref" | "nearest" | "alternation" | "context" | "llm"
+    speaker_method: Optional[str] = None  # "tag" | "coref_tag" | "nearest" | "alternation" | "context" | "llm"
 ```
 
 **Preserves full lineage:**
@@ -261,7 +252,7 @@ Attributed lines: 12
   0: [tag:95%] Lin Feng: "I will win,"
   1: [N] The elder nodded.
   2: [tag:95%] The Elder: "Good."
-  3: [coref:85%] Lin Feng: "He knew he would win."
+  3: [N] "He knew he would win."
   4: [N] The forest at night was dangerous.
   5: [nearest:70%] Guard: "Who goes there?"
   6: [alternation:60%] Lin Feng: "Just a traveler."
@@ -275,7 +266,7 @@ Attributed lines: 12
 |----------|-----------|
 | **Cascade (not ensemble)** | High-precision strategies first; avoids contradictory votes |
 | **Attribution tag priority** | Stage 2 already did hard work of finding tags |
-| **Pronoun = last speaker** | Strongest coref signal in dialogue; no NLP model needed |
+| **Conservative pronoun handling** | Dialogue content does not identify its speaker; ambiguous attribution tags remain unknown at the default threshold |
 | **Nearest narration mention** | Writers typically mention speaker before/after dialogue |
 | **Alternation only for 2 speakers** | 3+ speakers makes alternation unreliable |
 | **Context fallback last** | Broadest signal, lowest precision |
@@ -301,10 +292,10 @@ PYTHONPATH=. pytest tests/convert/test_4_speakers.py -v
 
 # Key test categories:
 # - Strategy 1: tag parsing (pre, post, internal, colon, pronoun, titles)
-# - Strategy 2: coref (he/she/they pronouns)
-# - Strategy 3: nearest narration mention
-# - Strategy 4: alternation (2 speakers only, not 3+)
-# - Strategy 5: context fallback
+# - Pronoun tags resolve within the same quote group; dialogue content is not speaker evidence
+# - Strategy 2: nearest narration mention
+# - Strategy 3: alternation (2 speakers only, not 3+)
+# - Strategy 4: context fallback
 # - Edge cases: narration no speaker, scare quotes no speaker, italic no speaker
 # - Config: defaults, YAML loading, overrides
 # - Integration: Re:Zero, Antimemetics real data (marked slow)
@@ -327,8 +318,8 @@ PYTHONPATH=. pytest tests/convert/test_4_speakers.py -v
 
 | Limitation | Details |
 |------------|---------|
-| **Pronoun tag resolution** | "he said", "she replied", "I asked" in tags fall back to nearest narration character instead of dialogue history coref |
+| **Pronoun tag resolution** | "he said", "she replied", and "I asked" are ambiguous outside their quote group; unresolved tags may fall back to nearby narration or remain unknown |
 | **Narrator "I said" not detected** | First-person narrator tags not resolved via `is_narrator` flag; treated as regular pronoun |
 | **Alternation guard** | Only triggers with exactly 2 recent speakers; fails with 3+ speakers even if pattern exists |
-| **Confidence calibration** | Fixed confidences (tag=0.95, coref=0.85, nearest=0.7, alternation=0.6, context=0.5) not learned |
+| **Confidence calibration** | Fixed confidences (explicit/same-group tag=0.95, history-only pronoun tag=0.6, nearest=0.7, alternation=0.6, context=0.5) not learned |
 | **LLM fallback stubbed** | `llm_fallback=True` returns unchanged; no actual LLM integration |

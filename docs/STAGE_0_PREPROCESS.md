@@ -79,6 +79,8 @@ Raw Input (file/folder/string)
 └─────────────────────┘
 ```
 
+Whole-paragraph noise rules include common navigation/UI labels and author notes. A recognized title/byline form such as `*Novel title* by qntm` has its byline suffix removed while retaining the title; unrelated short prose such as `By morning` is preserved.
+
 ---
 
 ## Key Fixes from v1

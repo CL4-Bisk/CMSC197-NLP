@@ -158,9 +158,14 @@ list[DialogueLine]  ← Corpus E
 **Merge conditions (ALL must be true):**
 1. Current line: `kind == "spoken"` AND `raw.quoted == True`
 2. Next line: `kind == "spoken"` AND `raw.quoted == True`
-3. Same `speaker_id`
-4. No `scene_break_before` on next attributed line
-5. Next line's attributed index > current's attributed index
+3. Both speaker assignments came from explicit name tags and have the same `speaker_id`
+4. Both source lines are in the same chapter and paragraph
+5. No `scene_break_before` on next attributed line
+6. Next line's attributed index > current's attributed index
+
+Separately tagged dialogue across paragraph boundaries stays separate to preserve turn boundaries and source references. Quotes split by an attribution tag within one `group_id` are still merged in Pass 1.
+
+When a same-paragraph narration clause starts with a comma immediately after a tagged quote, the stripped attribution tag is restored to the clause (for example, `Lin Feng said, smiling.`) so it is not exported as a dangling fragment.
 
 **Why `raw.quoted` check?** Prevents merging narration lines that happen to have a `speaker_id` from context (e.g., "John walked in." attributed to John via nearest-narration).
 

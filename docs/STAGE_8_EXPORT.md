@@ -4,7 +4,7 @@
 **Config:** `ExporterConfig` (in `src/converter/config.py`)  
 **Input:** `dialogue_lines` (Corpus F), `CharacterInventory`, `SegmentResult`, `PreprocessResult`, `PipelineConfig`  
 **Output:** `VNScript` (validated against `src/schema.py`) + `RunReport`  
-**Externals:** `pydantic` (validation), `tracemalloc` (memory tracking)  
+**Externals:** `pydantic` (validation), `resource` (Linux peak-RSS reporting)
 **Purpose:** Assemble final VNScript JSON per schema: meta, characters[], events[scenarios[lines[]]]. Apply box limit (280) + auto-split. Generate deterministic IDs (char_001, scn_001, evt_001, ln_000001). Produce run report with stats.  
 **Outputs to:** Pipeline 2 (Extractor) — VNScript JSON for comparison/rendering; downstream VN engines
 
@@ -28,7 +28,7 @@ from src.converter.pipeline import run_pipeline
 from src.converter.config import load_config
 
 config = load_config("configs/pipeline1.yaml")
-output = run_pipeline(config, "novel.txt", stage=8)
+output = run_pipeline(config, "novel.txt", target_stage=8)
 
 vnscript = output["vnscript"]  # VNScript model
 report = output["report"]      # RunReport
@@ -39,6 +39,8 @@ print(f"Events: {len(vnscript.events)}")
 print(f"Scenarios: {vnscript.stats.total_scenarios}")
 print(f"Total lines: {vnscript.stats.total_lines}")
 ```
+
+`RunReport.wall_time_seconds` from `run_pipeline(..., target_stage=8)` measures the complete run through export. Export validates the VNScript structure and emotion spans; source-reference alignment against the preprocessed text is not part of this report validation.
 
 ---
 
@@ -538,9 +540,9 @@ The uncertainty of not knowing their destination only amplified the nervous chat
 | **Box limit splitting** | Sentence/clause/whitespace splitting may produce unnatural breaks; `lines_still_over_limit` counted but not truncated |
 | **Unknown speaker policy** | Dialogue with `speaker=null` kept as dialogue (not narration, not placeholder); counted in report |
 | **Determinism** | Requires fixed `generated_at` for byte-identical output; `models` dict depends on ModelManager load order |
-| **Validator not in pipeline** | `validator.py` only used in tests; pipeline relies on Pydantic model validation + internal checks |
+| **Source-reference validation** | Export validates structure and emotion spans, but does not validate `source_ref` against Stage 0 text; split and merged lines can represent non-contiguous source spans |
 | **Character inclusion** | Characters with 0 lines included if narrator or ≥min_mentions; `characters_with_zero_lines` tracked in report |
-| **Emotion validation** | Invalid emotion labels silently skipped in export (validator catches in tests) |
+| **Emotion validation** | Invalid emotion labels are skipped during export; emitted labels, scores, offsets, and trigger text are validated |
 
 ---
 
