@@ -8,19 +8,14 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Optional
 
-import yaml
-
-from src.schema import (
-    VNScript,
-    ScriptLine,
-    LineType,
-    SourceRef,
-    EmotionTag,
-)
+from src.converter.constants import load_canonical_emotions
 from src.converter.models import PreprocessResult
+from src.schema import (
+    LineType,
+    ScriptLine,
+    VNScript,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +23,7 @@ logger = logging.getLogger(__name__)
 @dataclass
 class ValidationResult:
     """Result of validation."""
+
     is_valid: bool
     errors: list[str]
     warnings: list[str]
@@ -36,22 +32,9 @@ class ValidationResult:
         return self.is_valid
 
 
-def _load_canonical_emotions() -> set[str]:
-    """Load canonical emotion labels from configs/emotions.yaml."""
-    path = Path("configs/emotions.yaml")
-    if not path.exists():
-        return {"neutral", "joy", "sadness", "anger", "fear", "surprise", "disgust"}
-
-    with open(path) as f:
-        data = yaml.safe_load(f) or {}
-
-    canonical = set(data.get("canonical_emotions", []))
-    if not canonical:
-        canonical = {"neutral", "joy", "sadness", "anger", "fear", "surprise", "disgust"}
-    return canonical
-
-
-def _get_original_paragraph_text(prep_result: PreprocessResult, chapter: int, paragraph: int) -> Optional[str]:
+def _get_original_paragraph_text(
+    prep_result: PreprocessResult, chapter: int, paragraph: int
+) -> str | None:
     """Get the original cleaned paragraph text from Stage 0 output."""
     if chapter < 1 or chapter > len(prep_result.chapters):
         return None
@@ -63,7 +46,7 @@ def _get_original_paragraph_text(prep_result: PreprocessResult, chapter: int, pa
 
 def validate_vnscript(
     vnscript: VNScript,
-    prep_result: Optional[PreprocessResult] = None,
+    prep_result: PreprocessResult | None = None,
     strict: bool = True,
 ) -> ValidationResult:
     """Validate a VNScript.
@@ -81,13 +64,12 @@ def validate_vnscript(
     """
     errors = []
     warnings = []
-    canonical_emotions = _load_canonical_emotions()
+    canonical_emotions = load_canonical_emotions()
 
     # Track IDs for uniqueness and sequence checks
     char_ids = set()
     event_ids = set()
     scenario_ids = set()
-    line_ids = set()
 
     # ---- Characters ----
     expected_char_id = 1
@@ -134,15 +116,12 @@ def validate_vnscript(
 
         # Event scenarios list is the source of truth (schema has no scenario_ids field)
         # Just verify that scenario IDs in the event are valid
-        event_scenario_ids = {sc.id for sc in event.scenarios}
-
     # ---- Scenarios and Lines ----
     expected_scenario_id = 1
     global_line_idx = 0
     all_line_ids = []  # For ordering check
 
     for event in vnscript.events:
-        prev_scenario_end = -1
         for scenario in event.scenarios:
             if scenario.id in scenario_ids:
                 errors.append(f"Duplicate scenario ID: {scenario.id}")
@@ -162,18 +141,6 @@ def validate_vnscript(
                     all_line_ids.append((global_line_idx, line.id, scenario.id))
                     global_line_idx += 1
 
-            # Scenario ordering within event
-            if scenario.lines:
-                first_line_idx = min(
-                    vnscript.events[0].scenarios[0].lines[0].id  # placeholder
-                )
-                # We can't easily check line_start here without internal indices
-                # Just check that scenarios in an event don't go backwards
-                if prev_scenario_end >= 0:
-                    # This is a weak check - real check is in line IDs
-                    pass
-                prev_scenario_end = 1  # placeholder
-
             # Validate each line
             for line in scenario.lines:
                 _validate_line(line, char_ids, canonical_emotions, prep_result, errors, warnings)
@@ -183,7 +150,9 @@ def validate_vnscript(
     for idx, (_, line_id, _) in enumerate(all_line_ids):
         expected = f"ln_{expected_line_id:06d}"
         if line_id != expected:
-            errors.append(f"Line ID not sequential at position {idx}: expected {expected}, got {line_id}")
+            errors.append(
+                f"Line ID not sequential at position {idx}: expected {expected}, got {line_id}"
+            )
         expected_line_id += 1
 
     # ---- Cross-reference: all scenario IDs in events exist ----
@@ -212,7 +181,7 @@ def _validate_line(
     line: ScriptLine,
     valid_char_ids: set[str],
     canonical_emotions: set[str],
-    prep_result: Optional[PreprocessResult],
+    prep_result: PreprocessResult | None,
     errors: list[str],
     warnings: list[str],
 ) -> None:
@@ -237,7 +206,9 @@ def _validate_line(
     # Emotion labels valid
     for emo in line.emotions:
         if emo.label not in canonical_emotions:
-            errors.append(f"Line {line.id} has invalid emotion label: {emo.label} (not in configs/emotions.yaml)")
+            errors.append(
+                f"Line {line.id} has invalid emotion label: {emo.label} (not in configs/emotions.yaml)"
+            )
         # Score range
         if emo.score is not None and not (0.0 <= emo.score <= 1.0):
             errors.append(f"Line {line.id} emotion {emo.label} score out of range: {emo.score}")
@@ -250,10 +221,10 @@ def _validate_line(
                     f"start={emo.trigger.start}, end={emo.trigger.end}, text_len={len(line.text)}"
                 )
             # Trigger text should match substring
-            if emo.trigger.text != line.text[emo.trigger.start:emo.trigger.end]:
+            if emo.trigger.text != line.text[emo.trigger.start : emo.trigger.end]:
                 warnings.append(
                     f"Line {line.id} emotion {emo.label} trigger text mismatch: "
-                    f"'{emo.trigger.text}' vs text[{emo.trigger.start}:{emo.trigger.end}]='{line.text[emo.trigger.start:emo.trigger.end]}'"
+                    f"'{emo.trigger.text}' vs text[{emo.trigger.start}:{emo.trigger.end}]='{line.text[emo.trigger.start : emo.trigger.end]}'"
                 )
 
     # SourceRef validation
@@ -270,8 +241,14 @@ def _validate_line(
             errors.append(f"Line {line.id} source_ref char_start < 0: {ref.char_start}")
         if ref.char_end is not None and ref.char_end < 0:
             errors.append(f"Line {line.id} source_ref char_end < 0: {ref.char_end}")
-        if ref.char_start is not None and ref.char_end is not None and ref.char_start > ref.char_end:
-            errors.append(f"Line {line.id} source_ref char_start > char_end: {ref.char_start} > {ref.char_end}")
+        if (
+            ref.char_start is not None
+            and ref.char_end is not None
+            and ref.char_start > ref.char_end
+        ):
+            errors.append(
+                f"Line {line.id} source_ref char_start > char_end: {ref.char_start} > {ref.char_end}"
+            )
 
         # Validate against original text if possible
         if ref.chapter is not None and ref.paragraph is not None:
@@ -284,14 +261,10 @@ def _validate_line(
                     )
                 # Check text matches (allowing for splitting)
                 if ref.char_start is not None and ref.char_end is not None:
-                    expected = orig_text[ref.char_start:ref.char_end]
+                    expected = orig_text[ref.char_start : ref.char_end]
                     if line.text != expected and not line.text.startswith(expected[:50]):
                         # May be a split part - warn but don't error
                         warnings.append(
                             f"Line {line.id} text may not match source_ref: "
                             f"expected '{expected[:50]}...', got '{line.text[:50]}...'"
                         )
-
-
-# Initialize line_ids set for tracking
-_validate_line.line_ids = set()

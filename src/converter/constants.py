@@ -6,10 +6,35 @@ used across multiple stages.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
-from typing import Iterable
+from pathlib import Path
+
+import yaml
 
 from src.converter.models import TimeOfDay
+
+DEFAULT_CANONICAL_EMOTIONS: frozenset[str] = frozenset({
+    "neutral",
+    "joy",
+    "sadness",
+    "anger",
+    "fear",
+    "surprise",
+    "disgust",
+})
+
+
+def load_canonical_emotions(path: str | Path = "configs/emotions.yaml") -> frozenset[str]:
+    """Load the canonical emotion labels used by export and validation."""
+    config_path = Path(path)
+    if config_path.exists():
+        with config_path.open(encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        configured = data.get("canonical_emotions")
+        if configured:
+            return frozenset(configured)
+    return DEFAULT_CANONICAL_EMOTIONS
 
 
 # --------------------------------------------------------------------------- #
@@ -351,7 +376,7 @@ POS_FALSE_POSITIVES: frozenset[str] = frozenset({
     # Quote artifacts
     "「umm", "「ehh", "「that", "「uhh", "「ahh",
     # Common words mis-tagged as PROPN
-    "the", "a", "an", "and", "but", "or", "if", "then", "this", "that",
+    "the", "a", "an", "and", "but", "or", "if", "this", "that",
     "he", "she", "it", "they", "we", "you", "i",
 })
 
