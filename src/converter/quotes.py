@@ -25,6 +25,16 @@ class QuoteSpan:
     italic: bool = False         # Entire span is italic
 
 
+def _is_apostrophe(text: str, idx: int) -> bool:
+    """Check if character at idx is an apostrophe within a word (contraction/possessive)."""
+    ch = text[idx]
+    if ch not in ("'", "’"):
+        return False
+    prev_is_alnum = idx > 0 and text[idx - 1].isalnum()
+    next_is_alnum = idx + 1 < len(text) and text[idx + 1].isalnum()
+    return prev_is_alnum and next_is_alnum
+
+
 def _find_quote_spans(
     paragraph: str,
     quote_pairs: dict[str, str] | None = None,
@@ -78,6 +88,12 @@ def _find_quote_spans(
     while i < n:
         ch = paragraph[i]
         abs_pos = chapter_char_offset + i
+
+        # Skip apostrophes within words (contractions/possessives like don't, Subaru's)
+        if _is_apostrophe(paragraph, i):
+            i += 1
+            continue
+
         if not stack and ch in quote_pairs:
             # Opening quote
             stack.append((quote_pairs[ch], abs_pos))
@@ -184,46 +200,81 @@ def _is_span_italic(text: str, italic_mask: list[bool], start: int, end: int) ->
     return all(italic_mask[i] for i in content_indices)
 
 
-def build_quote_mask(paragraph: str, quote_pairs: dict[str, str] | None = None) -> list[bool]:
+def build_quote_mask(
+    text: str,
+    quote_pairs: dict[str, str] | None = None,
+    *,
+    per_paragraph: bool = False,
+    paragraphs: list[str] | None = None,
+) -> list[bool] | list[list[bool]]:
     """
     Build a per-character mask: True = inside quoted span.
 
     This is the function Stage 1 (and others) should use to mask out
     quoted text when computing narrator metrics.
+
+    Args:
+        text: Full text (concatenated paragraphs) or single paragraph
+        quote_pairs: Quote pair mappings
+        per_paragraph: If True, process each paragraph separately with carryover
+        paragraphs: If per_paragraph=True, list of paragraph texts (for proper carryover)
+
+    Returns:
+        If per_paragraph=False: list[bool] for the full text
+        If per_paragraph=True: list[list[bool]] - one mask per paragraph
     """
     if quote_pairs is None:
         quote_pairs = ALL_QUOTE_PAIRS
-    spans = _find_quote_spans(paragraph, quote_pairs)
-    mask = [False] * len(paragraph)
-    for span in spans:
-        for i in range(span.start, min(span.end, len(mask))):
-            mask[i] = True
-    return mask
+
+    if not per_paragraph or paragraphs is None:
+        # Single text block (backward compatible)
+        spans = _find_quote_spans(text, quote_pairs)
+        mask = [False] * len(text)
+        for span in spans:
+            for i in range(span.start, min(span.end, len(mask))):
+                mask[i] = True
+        return mask
+
+    # Per-paragraph processing with carryover_stack for multi-paragraph quotes
+    masks: list[list[bool]] = []
+    carryover_stack: list[tuple[str, int]] = []
+    chapter_char_offset = 0
+
+    for para_text in paragraphs:
+        spans, carryover_stack = _find_quote_spans(
+            para_text, quote_pairs, carryover_stack, chapter_char_offset
+        )
+        mask = [False] * len(para_text)
+        for span in spans:
+            for i in range(span.start, min(span.end, len(mask))):
+                mask[i] = True
+        masks.append(mask)
+        chapter_char_offset += len(para_text) + 2  # +2 for "\n\n"
+
+    return masks
 
 
 def count_tokens_outside_quotes(text: str, quote_pairs: dict[str, str] | None = None) -> int:
     """Count approximate word tokens outside quoted spans."""
     if quote_pairs is None:
         quote_pairs = ALL_QUOTE_PAIRS
-    mask = build_quote_mask(text, quote_pairs)
-    # Simple tokenization: split on whitespace
-    tokens = text.split()
-    if not tokens:
-        return 0
-    # Map tokens to character positions
+    # Split into paragraphs for proper multi-paragraph quote handling
+    paragraphs = text.split("\n\n")
+    masks = build_quote_mask(text, quote_pairs, per_paragraph=True, paragraphs=paragraphs)
+
     token_count = 0
-    pos = 0
-    for token in tokens:
-        # Find token start position
-        start = text.find(token, pos)
-        if start == -1:
-            continue
-        end = start + len(token)
-        # Check if any character of token is quoted
-        is_quoted = any(mask[i] for i in range(start, min(end, len(mask))))
-        if not is_quoted:
-            token_count += 1
-        pos = end
+    for para_text, mask in zip(paragraphs, masks):
+        tokens = para_text.split()
+        pos = 0
+        for token in tokens:
+            start = para_text.find(token, pos)
+            if start == -1:
+                continue
+            end = start + len(token)
+            is_quoted = any(mask[i] for i in range(start, min(end, len(mask))))
+            if not is_quoted:
+                token_count += 1
+            pos = end
     return token_count
 
 
@@ -235,15 +286,18 @@ def count_first_person_outside_quotes(text: str, quote_pairs: dict[str, str] | N
     """
     if quote_pairs is None:
         quote_pairs = ALL_QUOTE_PAIRS
-    mask = build_quote_mask(text, quote_pairs)
+    # Split into paragraphs for proper multi-paragraph quote handling
+    paragraphs = text.split("\n\n")
+    masks = build_quote_mask(text, quote_pairs, per_paragraph=True, paragraphs=paragraphs)
+
     import re
-    # Word-boundary match for first-person pronouns
     pattern = re.compile(r'\b(I|me|my|mine|myself|I\'m|I\'d|I\'ll|I\'ve)\b', re.IGNORECASE)
     count = 0
-    for match in pattern.finditer(text):
-        start, end = match.span()
-        if not any(mask[i] for i in range(start, min(end, len(mask)))):
-            count += 1
+    for para_text, mask in zip(paragraphs, masks):
+        for match in pattern.finditer(para_text):
+            start, end = match.span()
+            if not any(mask[i] for i in range(start, min(end, len(mask)))):
+                count += 1
     return count
 
 
@@ -255,7 +309,10 @@ def count_i_speech_tags_outside_quotes(text: str, quote_pairs: dict[str, str] | 
     """
     if quote_pairs is None:
         quote_pairs = ALL_QUOTE_PAIRS
-    mask = build_quote_mask(text, quote_pairs)
+    # Split into paragraphs for proper multi-paragraph quote handling
+    paragraphs = text.split("\n\n")
+    masks = build_quote_mask(text, quote_pairs, per_paragraph=True, paragraphs=paragraphs)
+
     import re
     from src.converter.constants import make_attribution_regex, build_verb_config
 
@@ -263,8 +320,9 @@ def count_i_speech_tags_outside_quotes(text: str, quote_pairs: dict[str, str] | 
     pattern = re.compile(rf'\bI\s+(?:{verb_regex})\b', re.IGNORECASE)
 
     count = 0
-    for match in pattern.finditer(text):
-        start, end = match.span()
-        if not any(mask[i] for i in range(start, min(end, len(mask)))):
-            count += 1
+    for para_text, mask in zip(paragraphs, masks):
+        for match in pattern.finditer(para_text):
+            start, end = match.span()
+            if not any(mask[i] for i in range(start, min(end, len(mask)))):
+                count += 1
     return count
