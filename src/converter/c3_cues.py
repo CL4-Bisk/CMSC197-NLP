@@ -26,7 +26,7 @@ from src.converter.quotes import build_quote_mask, count_first_person_outside_qu
 
 
 # --------------------------------------------------------------------------- #
-# Embedding Model (lazy load)
+# Embedding Model (lazy load via ModelManager)
 # --------------------------------------------------------------------------- #
 
 _embedding_model = None
@@ -36,8 +36,8 @@ _setting_embeddings = None
 def _get_embedding_model():
     global _embedding_model
     if _embedding_model is None:
-        from sentence_transformers import SentenceTransformer
-        _embedding_model = SentenceTransformer("all-MiniLM-L6-v2")
+        from src.converter.model_manager import get_model
+        _embedding_model = get_model("sentence_transformer:all-MiniLM-L6-v2")
     return _embedding_model
 
 
@@ -47,6 +47,15 @@ def _get_setting_embeddings():
         model = _get_embedding_model()
         _setting_embeddings = model.encode(list(SETTING_KEYWORDS.keys()))
     return _setting_embeddings
+
+
+def release_embedding_model():
+    """Release the sentence-transformers model to free memory."""
+    from src.converter.model_manager import release_model
+    release_model("sentence_transformer:all-MiniLM-L6-v2")
+    global _embedding_model, _setting_embeddings
+    _embedding_model = None
+    _setting_embeddings = None
 
 
 # --------------------------------------------------------------------------- #

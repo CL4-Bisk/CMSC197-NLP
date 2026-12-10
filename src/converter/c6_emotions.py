@@ -110,6 +110,25 @@ class NRCModel(EmotionModel):
 
     def __init__(self, return_spans: bool = True):
         self.return_spans = return_spans
+        self._ensure_nltk_data()
+
+    def _ensure_nltk_data(self):
+        """Download required NLTK data if missing."""
+        import nltk
+        required = [
+            ("tokenizers/punkt", "punkt"),
+            ("corpora/wordnet", "wordnet"),
+            ("corpora/omw-1.4", "omw-1.4"),
+            ("taggers/averaged_perceptron_tagger_eng", "averaged_perceptron_tagger_eng"),
+        ]
+        for path, name in required:
+            try:
+                nltk.data.find(path)
+            except LookupError:
+                try:
+                    nltk.download(name, quiet=True)
+                except Exception:
+                    pass  # Best effort; NRCLex may still work
 
     def predict(self, texts: list[str]) -> list[list[EmotionPrediction]]:
         try:
@@ -194,36 +213,20 @@ class TransformersModel(EmotionModel):
         self.device = device
         self.batch_size = batch_size
         self.top_k = top_k
-        self._pipe = None
+        self._model_key = "distilroberta_emotion"
 
-    def _load(self):
-        if self._pipe is None:
-            from transformers import pipeline
-
-            # Resolve device
-            if self.device == "auto":
-                import torch
-                device = 0 if torch.cuda.is_available() else -1
-            else:
-                device = self.device
-
-            self._pipe = pipeline(
-                "text-classification",
-                model=self.model_name,
-                device=device,
-                top_k=self.top_k,
-                return_all_scores=False,
-            )
-            logger.info(f"Loaded emotion model: {self.model_name} on device {device}")
+    def _get_pipeline(self):
+        from src.converter.model_manager import get_model
+        return get_model(self._model_key)
 
     def predict(self, texts: list[str]) -> list[list[EmotionPrediction]]:
-        self._load()
+        pipe = self._get_pipeline()
         results = []
 
         # Process in batches
         for i in range(0, len(texts), self.batch_size):
             batch = texts[i:i + self.batch_size]
-            batch_results = self._pipe(batch)
+            batch_results = pipe(batch)
 
             for text, preds in zip(batch, batch_results):
                 if not text.strip():
@@ -245,6 +248,11 @@ class TransformersModel(EmotionModel):
                 results.append(predictions)
 
         return results
+
+    def release(self):
+        """Release the model to free memory."""
+        from src.converter.model_manager import release_model
+        release_model(self._model_key)
 
 
 # --------------------------------------------------------------------------- #
@@ -298,34 +306,19 @@ class GoEmotionsModel(EmotionModel):
         self.device = device
         self.batch_size = batch_size
         self.top_k = top_k
-        self._pipe = None
+        self._model_key = "go_emotions"
 
-    def _load(self):
-        if self._pipe is None:
-            from transformers import pipeline
-
-            if self.device == "auto":
-                import torch
-                device = 0 if torch.cuda.is_available() else -1
-            else:
-                device = self.device
-
-            self._pipe = pipeline(
-                "text-classification",
-                model=self.model_name,
-                device=device,
-                top_k=self.top_k,
-                return_all_scores=False,
-            )
-            logger.info(f"Loaded GoEmotions model: {self.model_name} on device {device}")
+    def _get_pipeline(self):
+        from src.converter.model_manager import get_model
+        return get_model(self._model_key)
 
     def predict(self, texts: list[str]) -> list[list[EmotionPrediction]]:
-        self._load()
+        pipe = self._get_pipeline()
         results = []
 
         for i in range(0, len(texts), self.batch_size):
             batch = texts[i:i + self.batch_size]
-            batch_results = self._pipe(batch)
+            batch_results = pipe(batch)
 
             for text, preds in zip(batch, batch_results):
                 if not text.strip():
@@ -360,6 +353,11 @@ class GoEmotionsModel(EmotionModel):
                 results.append(predictions)
 
         return results
+
+    def release(self):
+        """Release the model to free memory."""
+        from src.converter.model_manager import release_model
+        release_model(self._model_key)
 
 
 # --------------------------------------------------------------------------- #
@@ -420,6 +418,10 @@ def run_emotions(
     logger.info(f"Running emotion model '{config.model}' on {len(texts)} lines")
     model = create_emotion_model(config)
     predictions = model.predict(texts)
+
+    # Release model after prediction to free memory
+    if hasattr(model, "release"):
+        model.release()
 
     # Attach predictions to lines
     for (idx, dl), preds in zip(target_lines, predictions):
