@@ -1,83 +1,94 @@
-boundary:
-  custom_attribution_verbs: []
-  max_attribution_distance: 200
-  quote_pairs:
-    '"': '"'
-    "\xAB": "\xBB"
-    "\u201C": "\u201D"
-    "\u2039": "\u203A"
-    "\u300C": "\u300D"
-    "\u300E": "\u300F"
-  scare_quote_max_tag_distance: 200
-  scare_quote_threshold: 4
-  sentence_splitter: spacy
+# Medium config: Uses spacy_sm for NER but keeps other transformer models
+# Measured peak RSS: ~1.5 GB (Antimemetics full: 1.5 GB, others: 1.4 GB)
+# Usage: python main.py <source> --stage 7 --config configs/pipeline1_medium.yaml
+
+preprocess:
+  single_newline_paragraphs: false
+  drop_noise: true
+  extra_noise_patterns: []
+
 characters:
+  ner_model: spacy_sm
   coref_model: fastcoref
   fuzzy_threshold: 85
   min_mentions_for_character: 2
+  title_prefixes:
+    - young master
+    - senior brother
+    - junior brother
+    - senior sister
+    - junior sister
+    - sect master
+    - patriarch
+    - matriarch
+    - daoist master
+    - senior
+    - elder
+    - master
+    - lord
+    - lady
+    - prince
+    - princess
+    - emperor
+    - empress
+    - general
+    - commander
+    - ancestor
+    - daoist
+    - venerable
+    - reverend
+    - sage
+    - immortal
+    - cultivator
+    - brother
+    - sister
+    - uncle
+    - aunt
+    - grandfather
+    - grandmother
+    - father
+    - mother
+    - son
+    - daughter
+    - cousin
+    - mr
+    - mrs
+    - ms
+    - dr
+    - prof
+    - sir
+    - madam
   narrator:
     enabled: true
-    min_fp_rate_per_100: 3.0
-    min_fp_paragraph_ratio: 0.3
+    min_fp_rate_per_100: 1.0
+    min_fp_paragraph_ratio: 0.15
     pov_identification: first_person_pronoun
-    require_both_signals: false
+    require_both_signals: true
   narrator_detection: true
   narrator_min_consistency: 0.8
-  ner_model: spacy_trf
-  title_prefixes:
-  - young master
-  - senior brother
-  - junior brother
-  - senior sister
-  - junior sister
-  - sect master
-  - patriarch
-  - matriarch
-  - daoist master
-  - senior
-  - elder
-  - master
-  - lord
-  - lady
-  - prince
-  - princess
-  - emperor
-  - empress
-  - general
-  - commander
-  - ancestor
-  - daoist
-  - venerable
-  - reverend
-  - sage
-  - immortal
-  - cultivator
-  - brother
-  - sister
-  - uncle
-  - aunt
-  - grandfather
-  - grandmother
-  - father
-  - mother
-  - son
-  - daughter
-  - cousin
-  - mr
-  - mrs
-  - ms
-  - dr
-  - prof
-  - sir
-  - madam
+
+boundary:
+  sentence_splitter: spacy
+  quote_pairs:
+    '"': '"'
+    "\xAB": "\xBB"
+    "“": "”"
+    "‹": "›"
+    "「": "」"
+    "『": "』"
+  scare_quote_max_tag_distance: 200
+  scare_quote_threshold: 4
+  custom_attribution_verbs: []
+  max_attribution_distance: 200
+
 cues:
   mention_linking:
     context_weights:
+      quoted_dialogue: 10
       italic_thought: 8
       narration: 3
-      near_attribution_tag: 5
-      quoted_dialogue: 10
       scare_quote: -5
+      near_attribution_tag: 5
     min_match_score: 3
   pov:
     first_person_narrator: true
@@ -93,6 +104,7 @@ cues:
     inherit: true
     method: rules
     reset_on_scene_break: true
+
 dialogue:
   batch_size: 16
   classifier: rules
@@ -103,6 +115,7 @@ dialogue:
   llm_model: gpt-4o-mini
   merge_adjacent_same_speaker: true
   thought_min_words: 3
+
 emotions:
   batch_size: 16
   device: auto
@@ -110,36 +123,36 @@ emotions:
   min_words_for_emotion: 1
   model: distilroberta
   return_spans: true
+
 exporter:
-  auto_split_long_lines: false
-  dialogue_box_limit: 280
   format: json
-  include_emotions: true
-  include_source_refs: true
-  include_stats: true
   output_dir: data/output
-preprocess:
-  drop_noise: true
-  extra_noise_patterns: []
-  single_newline_paragraphs: false
+  dialogue_box_limit: 280
+  auto_split_long_lines: true
+  include_source_refs: true
+  include_emotions: true
+  include_stats: true
+
 segment:
   scene_break_boundary: true
-  time_change_boundary: true
+  chapter_boundary: true
   location_change_boundary: true
-  pov_change_boundary: true
-  character_presence_change: true
+  time_change_boundary: false
+  pov_change_boundary: false
+  character_presence_change: false
   presence_window: 5
   presence_jaccard_threshold: 0.3
-  use_embeddings: false
+  use_embeddings: true
   embedding_threshold: 0.65
   embedding_model: all-MiniLM-L6-v2
   min_segment_lines: 3
   event_grouping: chapter
   max_gap_lines: 50
+
 speaker:
   attribution_window: 3
-  llm_confidence_threshold: 0.7
+  use_alternation: true
+  min_confidence: 0.7
   llm_fallback: false
   llm_model: gpt-4o-mini
-  min_confidence: 0.7
-  use_alternation: true
+  llm_confidence_threshold: 0.7
