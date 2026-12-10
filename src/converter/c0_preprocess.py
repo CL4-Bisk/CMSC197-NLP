@@ -110,7 +110,38 @@ def _html_fallback(raw_html: str) -> str:
     return htmllib.unescape(s)
 
 
+def _convert_centered_symbols_to_scene_breaks(html: str) -> str:
+    """Convert <p style="text-align: center;">*</p> and similar to scene break markers.
+
+    Handles centered paragraphs containing only a symbol (*, ⁂, ※, etc.)
+    which are used as scene breaks in some HTML sources (e.g., SCP Wiki).
+    """
+    # Pattern: <p style="text-align: center;">SYMBOL</p> where SYMBOL is a single decorative char
+    # Also handle variations like text-align:center (no space), and other center indicators
+    pattern = re.compile(
+        r'(?i)<p\s+[^>]*text-align\s*:\s*center[^>]*>\s*'
+        r'([*⁂※★✱✲✳◆◇•·])\s*'
+        r'</p>'
+    )
+    # Replace with a proper scene break marker (3 asterisks)
+    return pattern.sub(r'\n\n***\n\n', html)
+
+
 def html_to_text(raw_html: str) -> str:
+    # Check if this is Royal Road HTML (trafilatura extracts poorly from it)
+    is_royal_road = "royalroad" in raw_html.lower() or "Royal Road" in raw_html
+
+    # Convert centered symbol paragraphs to scene breaks BEFORE trafilatura/fallback
+    raw_html = _convert_centered_symbols_to_scene_breaks(raw_html)
+
+    if is_royal_road:
+        # For Royal Road, use fallback parser with <hr> -> --- replacement
+        # Trafilatura discards <hr> in sidebars/footers which RR uses for chapter breaks
+        raw_html = re.sub(r"(?i)<hr\s*/?>", "\n\n---\n\n", raw_html)
+        return _html_fallback(raw_html)
+
+    # For other sites, try trafilatura with === replacement (preserved by trafilatura)
+    raw_html = re.sub(r"(?i)<hr\s*/?>", "\n\n===\n\n", raw_html)
     try:
         import trafilatura
         out = trafilatura.extract(
@@ -204,6 +235,10 @@ def _normalize(text: str) -> str:
     text = unicodedata.normalize("NFC", text).translate(_INVISIBLE)
     text = text.replace(" ", " ").replace("\t", " ")
     text = re.sub(r"[ ]+\n", "\n", text)
+    # Normalize escaped scene breaks (e.g., \*\*\* -> ***)
+    text = re.sub(r"\\([\*\-\~\#\+\=\u203B\u2605\u2731\u2732\u2733])", r"\1", text)
+    # Ensure scene breaks on their own line are separated by double newlines
+    text = re.sub(r"\n([\*\-\~\#\+\=\u203B\u2605\u2731\u2732\u2733]{3,})\n", r"\n\n\1\n\n", text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
@@ -227,6 +262,26 @@ def _is_noise(text: str, patterns: list[re.Pattern]) -> str | None:
         if p.search(plain):
             return p.pattern
     return None
+
+
+def _is_scene_break_like(text: str) -> bool:
+    """Check if a short paragraph with no alphanumeric chars is a scene break.
+
+    Catches: ※ ※ ※, \* \* \*, decorative separators, etc.
+    """
+    plain = text.strip()
+    # Must be short (<= 100 chars) and have no alphanumeric
+    if len(plain) > 100:
+        return False
+    if any(c.isalnum() for c in plain):
+        return False
+    # Unescape HTML entities (e.g., &ast; -> *)
+    import html as htmllib
+    unescaped = htmllib.unescape(plain)
+    # Also handle backslash-escaped characters (\* -> *)
+    unescaped = re.sub(r"\\(.)", r"\1", unescaped)
+    # Check against scene break patterns
+    return bool(_SCENE_BREAK_RE.match(unescaped))
 
 
 def _is_promo(text: str) -> str | None:
@@ -316,9 +371,12 @@ def clean_and_split_chapters(text: str, cfg: PreprocessConfig | None = None) -> 
         if not block.strip():
             continue
 
-        if _SCENE_BREAK_RE.match(block.strip()):
+        # Check for scene breaks on the raw block FIRST (before markdown stripping/noise checks)
+        # This catches ※ ※ ※, \* \* \*, ===, ---, and other decorative separators
+        block_stripped = block.strip()
+        if _SCENE_BREAK_RE.match(block_stripped):
             pending_break = current is not None and bool(current.paragraphs)
-            log_drop("scene_break", block.strip(), pattern=_SCENE_BREAK_RE.pattern)
+            log_drop("scene_break", block_stripped, pattern=_SCENE_BREAK_RE.pattern)
             continue
 
         is_md_heading = block.lstrip().startswith("#")
@@ -336,6 +394,14 @@ def clean_and_split_chapters(text: str, cfg: PreprocessConfig | None = None) -> 
             if promo_pattern:
                 log_drop("promo", para, pattern=promo_pattern)
                 continue
+
+        # Check for scene-break-like paragraphs (short, no alphanumeric, matches patterns)
+        # This catches ※ ※ ※, \* \* \*, and other decorative separators missed by _SCENE_BREAK_RE
+        # Note: this runs on the processed paragraph (after markdown stripping)
+        if _is_scene_break_like(para):
+            pending_break = current is not None and bool(current.paragraphs)
+            log_drop("scene_break", para, pattern=_SCENE_BREAK_RE.pattern)
+            continue
 
         if not para or not any(c.isalnum() for c in para):
             log_drop("empty", para)
