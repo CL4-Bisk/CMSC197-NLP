@@ -17,6 +17,7 @@ from src.converter.config import SpeakerConfig
 from src.converter.constants import (
     DEFAULT_ATTRIBUTION_VERBS,
     STRONG_ATTRIBUTION_VERBS,
+    TITLE_PREFIXES_WITH_PERIODS,
     build_verb_config,
     make_attribution_regex,
     is_attribution_context,
@@ -91,30 +92,111 @@ def _extract_speaker_from_tag(text: str, characters: list[Character], last_speak
 
 
 def _match_candidate_to_character(candidate: str, characters: list[Character]) -> Optional[str]:
-    """Fuzzy match a candidate name to existing characters."""
+    """Fuzzy match a candidate name to existing characters.
+
+    Priority:
+    1. Exact/full-alias match (score 100) - always wins, but ONLY if unambiguous
+       (single character has this exact alias)
+    2. High-confidence fuzzy full-name match (>= 90) - only if unambiguous
+    3. Surname match ONLY if unambiguous (single character with that surname)
+       - Requires candidate to be multi-word (not a bare surname)
+       - Compares candidate surname with character surname (not full strings)
+    """
     from rapidfuzz import fuzz
 
     candidate_norm = candidate.lower().strip()
-    best_char = None
-    best_score = 0
 
+    # Strip known title prefixes (e.g., "Young Master Lin Feng" -> "Lin Feng")
+    # This allows "Young Master Lin said" to match alias "Lin Feng"
+    # Only strip if the remainder looks like a name (capitalized or multi-word)
+    for prefix in TITLE_PREFIXES_WITH_PERIODS:
+        prefix_norm = prefix.lower().strip()
+        if candidate_norm.startswith(prefix_norm + " "):
+            remainder = candidate_norm[len(prefix_norm) + 1:].strip()
+            # Only strip if remainder looks like a name:
+            # - Has at least one capitalized word (proper name), OR
+            # - Has multiple words (full name)
+            remainder_words = remainder.split()
+            if any(w[0].isupper() for w in remainder_words if w) or len(remainder_words) >= 2:
+                candidate_norm = remainder
+                break  # Only strip the longest matching prefix
+
+    candidate_words = candidate_norm.split()
+
+    # Build alias map for efficient lookup
+    alias_map = []  # (char, alias_norm, alias_words, alias_surname)
     for char in characters:
         for alias in char.aliases:
             alias_norm = alias.lower().strip()
-            # Full name match
-            score = fuzz.ratio(candidate_norm, alias_norm)
-            if score > best_score and score >= 80:
+            alias_words = alias_norm.split()
+            alias_surname = alias_words[-1] if alias_words else ""
+            alias_map.append((char, alias_norm, alias_words, alias_surname))
+
+    # 1. Check for exact full-alias match (including full name)
+    # Count how many characters have this exact alias
+    exact_matches = []
+    for char, alias_norm, alias_words, alias_surname in alias_map:
+        if candidate_norm == alias_norm:
+            exact_matches.append(char)
+
+    # Only return if unambiguous (exactly one character has this alias)
+    if len(exact_matches) == 1:
+        return exact_matches[0].id
+
+    # 2. High-confidence fuzzy full-name match (>= 90)
+    # Also check for ambiguity - if multiple characters score >= 90, return None
+    best_char = None
+    best_score = 0
+    ambiguous = False
+    for char, alias_norm, alias_words, alias_surname in alias_map:
+        score = fuzz.ratio(candidate_norm, alias_norm)
+        if score >= 90:
+            if score > best_score:
                 best_score = score
                 best_char = char
-            # Last name match (for "Young Master Lin" vs "Lin Feng")
-            candidate_last = candidate_norm.split()[-1] if candidate_norm else ""
-            alias_last = alias_norm.split()[-1] if alias_norm else ""
-            if candidate_last and alias_last:
-                score = fuzz.ratio(candidate_last, alias_last) + 10  # slight boost
-                if score > best_score and score >= 80:
-                    best_score = score
-                    best_char = char
-    return best_char.id if best_char else None
+                ambiguous = False
+            elif score == best_score:
+                ambiguous = True
+
+    if best_char and not ambiguous:
+        return best_char.id
+
+    # 3. Surname match - ONLY if:
+    #    - Candidate has multiple words (not bare surname like "Feng")
+    #    - There's exactly ONE character with that surname
+    if len(candidate_words) >= 2:
+        candidate_surname = candidate_words[-1]
+
+        # Find all characters with this surname (deduplicate by character ID)
+        surname_match_ids = set()
+        for char, alias_norm, alias_words, alias_surname in alias_map:
+            if alias_surname == candidate_surname:
+                surname_match_ids.add(char.id)
+
+        # Only use surname match if unambiguous (exactly one character)
+        if len(surname_match_ids) == 1:
+            char_id = next(iter(surname_match_ids))
+            # Find the character object
+            char = next(c for c in characters if c.id == char_id)
+            # Surname-to-surname exact match (should be 100 if same)
+            # Verify by checking surname-to-surname fuzzy ratio (should be 100)
+            # And candidate has at least some overlap with character's aliases
+            max_alias_score = 0
+            for entry in alias_map:
+                c, alias_norm, alias_words, alias_surname = entry
+                if c == char:
+                    # Full string fuzzy ratio
+                    full_score = fuzz.ratio(candidate_norm, alias_norm)
+                    # Surname-to-surname ratio
+                    surname_score = fuzz.ratio(candidate_surname, alias_surname)
+                    combined = full_score * 0.3 + surname_score * 0.7
+                    if combined > max_alias_score:
+                        max_alias_score = combined
+            # Require reasonable combined score (>= 70)
+            if max_alias_score >= 70:
+                return char.id
+
+    return None
 
 
 def _find_nearest_character(
