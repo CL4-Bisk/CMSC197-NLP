@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 import time
-from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from src.converter.c0_preprocess import preprocess, PreprocessResult
@@ -20,7 +19,7 @@ from src.converter.c6_emotions import run_emotions
 from src.converter.c7_segment import segment_scenarios, SegmentResult
 from src.converter.c8_export import build_vnscript, RunReport
 from src.converter.config import PipelineConfig
-from src.converter.model_manager import release_all_models, release_model
+from src.converter.model_manager import release_all_models
 from src.converter.models import (
     AttributedLine,
     DialogueLine,
@@ -304,6 +303,7 @@ def run_pipeline(
     For stages 0-7, returns a dict with serialized intermediate output.
     For stage 8, returns a dict with 'vnscript' (VNScript) and 'report' (RunReport).
     """
+    pipeline_start = time.perf_counter()
     # Results from each stage, keyed by stage name
     results: dict[str, Any] = {"config": config, "source": source, "is_text": is_text, "generated_at": generated_at}
 
@@ -333,6 +333,9 @@ def run_pipeline(
         elif stage == 8:
             results["vnscript"] = result[0]
             results["report"] = result[1]
+
+    if target_stage == 8:
+        results["report"].wall_time_seconds = time.perf_counter() - pipeline_start
 
     # Build output using the required arguments for this stage
     output_args = {name: results[name] for name in STAGE_OUTPUT_ARGS[target_stage]}

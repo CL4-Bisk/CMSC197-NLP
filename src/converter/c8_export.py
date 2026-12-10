@@ -7,34 +7,33 @@ following the contract in docs/STAGE_8_EXPORT.md and src/schema.py.
 from __future__ import annotations
 
 import logging
+import math
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Optional
 
+from src.converter.config import PipelineConfig
+from src.converter.constants import load_canonical_emotions
+from src.converter.models import (
+    CharacterInventory,
+    DialogueLine,
+    SegmentResult,
+)
+from src.converter.validator import validate_vnscript
 from src.schema import (
-    VNScript,
-    ScriptMeta,
     CharacterEntry,
-    PlotEvent,
-    Scenario,
-    ScriptLine,
-    SourceRef,
     EmotionTag,
     EmotionTrigger,
     LineType,
-    TimeOfDay,
-    SourceType,
     PipelineType,
+    PlotEvent,
+    Scenario,
+    ScriptLine,
+    ScriptMeta,
+    SourceRef,
+    SourceType,
+    VNScript,
 )
-from src.converter.models import (
-    Character,
-    CharacterInventory,
-    DialogueLine,
-    Scenario as InternalScenario,
-    Event as InternalEvent,
-    SegmentResult,
-)
-from src.converter.config import PipelineConfig, ExporterConfig
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +54,7 @@ class ExportContext:
     characters_with_zero_lines: int = 0
     dropped_paragraphs_by_reason: dict[str, int] = None
     speaker_method_mix: dict[str, int] = None
-    narrator_name: Optional[str] = None
+    narrator_name: str | None = None
     scenario_lengths: list[int] = None
 
     def __post_init__(self):
@@ -77,7 +76,7 @@ class RunReport:
     dialogue_unknown_speaker_count: int
     dialogue_unknown_speaker_pct: float
     speaker_method_mix: dict[str, int]
-    narrator_detected: Optional[str]
+    narrator_detected: str | None
     scenario_length_distribution: dict[str, float]  # min, median, p90, mean
     lines_split_by_box_limit: int
     lines_still_over_limit: int
@@ -109,7 +108,7 @@ class RunReport:
 
     def summary_str(self) -> str:
         lines = [
-            f"VNScript Export Report",
+            "VNScript Export Report",
             f"  Characters: {self.characters}",
             f"  Events: {self.events}",
             f"  Scenarios: {self.scenarios}",
@@ -137,16 +136,18 @@ class RunReport:
 
 def _slugify(text: str) -> str:
     """Convert text to a slug for background names."""
-    import re
     text = text.lower().strip()
     text = re.sub(r'[^\w\s-]', '', text)
     text = re.sub(r'[\s-]+', '_', text)
     return text or "placeholder"
 
 
-def _time_of_day_from_internal(tod: Optional[TimeOfDay]) -> Optional[TimeOfDay]:
-    """Internal TimeOfDay enum values match schema TimeOfDay exactly."""
-    return tod  # They are the same enum
+def _nearest_rank_percentile(sorted_values: list[int], percentile: float) -> int:
+    """Return a nearest-rank percentile from an already-sorted list."""
+    if not sorted_values:
+        raise ValueError("Cannot calculate a percentile for an empty list")
+    index = math.ceil(percentile * len(sorted_values)) - 1
+    return sorted_values[max(0, min(index, len(sorted_values) - 1))]
 
 
 def _build_source_ref(dl: DialogueLine) -> SourceRef:
@@ -174,6 +175,7 @@ def _split_long_text(
         return [(text, source_ref, emotions)]
 
     import re
+
     from src.converter.model_manager import get_model, release_model
 
     # Try sentence splitting first using spaCy
@@ -205,8 +207,11 @@ def _split_long_text(
                     char_end=source_ref.char_start + part_end,
                 )
                 # Remap emotions for this part
-                part_emotions = _remap_emotions_for_part(emotions, current_start, part_end)
-                parts.append((current_part.rstrip(), part_ref, part_emotions))
+                part_text = current_part.rstrip()
+                part_emotions = _remap_emotions_for_part(
+                    emotions, current_start, part_end, part_text
+                )
+                parts.append((part_text, part_ref, part_emotions))
                 current_start = part_end
 
             # If single sentence is still too long, split at clauses
@@ -220,8 +225,11 @@ def _split_long_text(
                         char_start=source_ref.char_start + current_start,
                         char_end=source_ref.char_start + clause_end,
                     )
-                    clause_emotions = _remap_emotions_for_part(emotions, current_start, clause_end)
-                    parts.append((clause.rstrip(), clause_ref, clause_emotions))
+                    clause_text = clause.rstrip()
+                    clause_emotions = _remap_emotions_for_part(
+                        emotions, current_start, clause_end, clause_text
+                    )
+                    parts.append((clause_text, clause_ref, clause_emotions))
                     current_start = clause_end
                 current_part = ""
             else:
@@ -235,8 +243,11 @@ def _split_long_text(
             char_start=source_ref.char_start + current_start,
             char_end=source_ref.char_start + part_end,
         )
-        part_emotions = _remap_emotions_for_part(emotions, current_start, part_end)
-        parts.append((current_part.rstrip(), part_ref, part_emotions))
+        part_text = current_part.rstrip()
+        part_emotions = _remap_emotions_for_part(
+            emotions, current_start, part_end, part_text
+        )
+        parts.append((part_text, part_ref, part_emotions))
 
     return parts
 
@@ -279,6 +290,7 @@ def _remap_emotions_for_part(
     emotions: list[EmotionTag],
     part_start: int,
     part_end: int,
+    part_text: str | None = None,
 ) -> list[EmotionTag]:
     """Remap emotion triggers to a text part's coordinate system."""
     result = []
@@ -293,14 +305,24 @@ def _remap_emotions_for_part(
                 # Trigger outside this part
                 result.append(EmotionTag(label=e.label, score=e.score, trigger=None))
             else:
-                # Trigger inside or overlapping: clip to part boundaries
+                # Clip the span, then verify it against the actual emitted text.
+                clipped_start = max(t_start, part_start) - t_start
+                clipped_end = min(t_end, part_end) - t_start
+                trigger_text = e.trigger.text[clipped_start:clipped_end]
                 new_start = max(0, t_start - part_start)
-                new_end = min(part_end - part_start, t_end - part_start)
+                new_end = new_start + len(trigger_text)
+                if part_text is not None:
+                    if part_text[new_start:new_end] != trigger_text:
+                        new_start = part_text.find(trigger_text)
+                    if new_start < 0:
+                        result.append(EmotionTag(label=e.label, score=e.score, trigger=None))
+                        continue
+                    new_end = new_start + len(trigger_text)
                 result.append(EmotionTag(
                     label=e.label,
                     score=e.score,
                     trigger=EmotionTrigger(
-                        text=e.trigger.text,
+                        text=trigger_text,
                         start=new_start,
                         end=new_end,
                     ),
@@ -320,25 +342,22 @@ def _build_emotion_tags(dl: DialogueLine, canonical_emotions: set[str]) -> list[
             continue  # Skip invalid labels (validator will catch)
         score = e.get("confidence")
         trigger = e.get("trigger_spans")
+        text = dl.raw_text if dl.raw_text else dl.attributed_line.cued_line.raw_line.text
         if trigger and isinstance(trigger, list) and trigger:
             # Take first trigger span - format is (start, end) tuple or dict
             t = trigger[0]
             if isinstance(t, tuple) and len(t) == 2:
                 # Tuple format: (start, end)
                 start, end = t
-                trigger_text = dl.attributed_line.cued_line.raw_line.text[start:end]
-                trigger_obj = EmotionTrigger(
-                    text=trigger_text,
-                    start=start,
-                    end=end,
-                )
             elif isinstance(t, dict):
                 # Dict format: {text, start, end}
-                trigger_obj = EmotionTrigger(
-                    text=t.get("text", ""),
-                    start=t.get("start", 0),
-                    end=t.get("end", 0),
-                )
+                start, end = t.get("start", 0), t.get("end", 0)
+            else:
+                start = end = None
+            if start is not None and end is not None:
+                if not (isinstance(start, int) and isinstance(end, int) and 0 <= start <= end <= len(text)):
+                    raise ValueError(f"Invalid emotion trigger offsets {start}:{end} for line text of length {len(text)}")
+                trigger_obj = EmotionTrigger(text=text[start:end], start=start, end=end)
             else:
                 trigger_obj = None
         else:
@@ -357,7 +376,7 @@ def _map_kind_to_type(kind: str) -> LineType:
         return LineType.NARRATION
 
 
-def _get_speaker_id(dl: DialogueLine, char_id_map: dict[str, str]) -> Optional[str]:
+def _get_speaker_id(dl: DialogueLine, char_id_map: dict[str, str]) -> str | None:
     """Get character ID for a dialogue/monologue line."""
     al = dl.attributed_line
     if dl.kind == "narration":
@@ -378,8 +397,8 @@ def build_vnscript(
     segment_result: SegmentResult,
     prep_result,  # PreprocessResult for drop log
     config: PipelineConfig,
-    generated_at: Optional[datetime] = None,
-    model_usage: Optional[dict[str, str]] = None,
+    generated_at: datetime | None = None,
+    model_usage: dict[str, str] | None = None,
 ) -> tuple[VNScript, RunReport]:
     """Build VNScript from Stage 7 outputs.
 
@@ -396,9 +415,6 @@ def build_vnscript(
         (VNScript, RunReport)
     """
     import time
-    import tracemalloc
-
-    tracemalloc.start()
     start_time = time.perf_counter()
 
     exporter_config = config.exporter
@@ -406,7 +422,7 @@ def build_vnscript(
     auto_split = exporter_config.auto_split_long_lines
 
     # Load canonical emotions from config file
-    canonical_emotions = _load_canonical_emotions()
+    canonical_emotions = load_canonical_emotions()
 
     ctx = ExportContext()
 
@@ -481,7 +497,7 @@ def build_vnscript(
     # 2. Build Scenarios with Lines
     # ----------------------------------------------------------------------- #
 
-    global_line_idx = 0
+    next_line_number = 1
     scenario_objects = []
 
     for internal_scenario in segment_result.scenarios:
@@ -490,8 +506,6 @@ def build_vnscript(
 
         for line_idx in range(internal_scenario.line_start, internal_scenario.line_end + 1):
             dl = dialogue_lines[line_idx]
-            global_line_idx += 1
-
             # Count by type
             if dl.kind == "narration":
                 ctx.narration_lines_total += 1
@@ -520,11 +534,11 @@ def build_vnscript(
             if auto_split and len(text) > box_limit:
                 parts = _split_long_text(text, box_limit, source_ref, emotions)
                 ctx.lines_split_by_box_limit += len(parts) - 1
-                for part_idx, (part_text, part_ref, part_emotions) in enumerate(parts):
+                for part_text, part_ref, part_emotions in parts:
                     if len(part_text) > box_limit:
                         ctx.lines_still_over_limit += 1
                     line = ScriptLine(
-                        id=f"ln_{global_line_idx:06d}",
+                        id=f"ln_{next_line_number:06d}",
                         text=part_text,
                         type=line_type,
                         speaker=speaker_id,
@@ -532,13 +546,12 @@ def build_vnscript(
                         source_ref=part_ref,
                     )
                     scenario_lines.append(line)
-                    global_line_idx += 1  # Each part gets a new global ID
-                global_line_idx -= 1  # Compensate for the loop increment
+                    next_line_number += 1
             else:
                 if len(text) > box_limit:
                     ctx.lines_still_over_limit += 1
                 line = ScriptLine(
-                    id=f"ln_{global_line_idx:06d}",
+                    id=f"ln_{next_line_number:06d}",
                     text=text,
                     type=line_type,
                     speaker=speaker_id,
@@ -546,6 +559,7 @@ def build_vnscript(
                     source_ref=source_ref,
                 )
                 scenario_lines.append(line)
+                next_line_number += 1
 
         # Determine scenario metadata
         time_cue = internal_scenario.time_cue
@@ -571,7 +585,7 @@ def build_vnscript(
         background = _slugify(loc_cue) if loc_cue else "placeholder"
 
         # TimeOfDay
-        schema_time = _time_of_day_from_internal(time_cue)
+        schema_time = time_cue
 
         scenario = Scenario(
             id=f"scn_{len(scenario_objects) + 1:03d}",
@@ -588,22 +602,28 @@ def build_vnscript(
     # 3. Build Events
     # ----------------------------------------------------------------------- #
 
+    scenario_by_internal_id = {
+        internal_scenario.id: f"scn_{index:03d}"
+        for index, internal_scenario in enumerate(segment_result.scenarios, start=1)
+    }
+    internal_scenario_by_id = {
+        internal_scenario.id: internal_scenario
+        for internal_scenario in segment_result.scenarios
+    }
+
     event_objects = []
     for internal_event in segment_result.events:
         # Map internal scenario IDs to export scenario IDs
-        export_scenario_ids = []
-        for sid in internal_event.scenario_ids:
-            # Find the scenario by internal ID
-            internal_sc = next((s for s in segment_result.scenarios if s.id == sid), None)
-            if internal_sc:
-                # Export scenarios are in same order
-                export_idx = segment_result.scenarios.index(internal_sc)
-                export_scenario_ids.append(f"scn_{export_idx + 1:03d}")
+        export_scenario_ids = [
+            scenario_by_internal_id[sid]
+            for sid in internal_event.scenario_ids
+            if sid in scenario_by_internal_id
+        ]
 
         # Characters present in this event (union of scenario characters)
         event_char_ids = set()
         for sid in internal_event.scenario_ids:
-            internal_sc = next((s for s in segment_result.scenarios if s.id == sid), None)
+            internal_sc = internal_scenario_by_id.get(sid)
             if internal_sc:
                 for cid in internal_sc.characters_present:
                     if cid in char_id_map:
@@ -653,6 +673,7 @@ def build_vnscript(
         characters=character_entries,
         events=event_objects,
     )
+    validation = validate_vnscript(vnscript, strict=True)
 
     # ----------------------------------------------------------------------- #
     # 6. Build Run Report
@@ -665,7 +686,7 @@ def build_vnscript(
         scenario_dist = {
             "min": sorted_lengths[0],
             "median": sorted_lengths[n // 2],
-            "p90": sorted_lengths[int(n * 0.9)],
+            "p90": _nearest_rank_percentile(sorted_lengths, 0.9),
             "mean": sum(sorted_lengths) / n,
         }
     else:
@@ -676,8 +697,11 @@ def build_vnscript(
         ctx.dropped_paragraphs_by_reason[entry.reason] = ctx.dropped_paragraphs_by_reason.get(entry.reason, 0) + 1
 
     wall_time = time.perf_counter() - start_time
-    current, peak = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
+    try:
+        import resource
+        peak_rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    except (ImportError, OSError):
+        peak_rss_mb = 0.0
 
     report = RunReport(
         characters=len(character_entries),
@@ -700,29 +724,11 @@ def build_vnscript(
         lines_still_over_limit=ctx.lines_still_over_limit,
         characters_with_zero_lines=ctx.characters_with_zero_lines,
         dropped_paragraphs_by_reason=ctx.dropped_paragraphs_by_reason,
-        validation_warnings=[],  # Filled by validator
+        validation_warnings=validation.warnings,
         wall_time_seconds=wall_time,
-        peak_rss_mb=peak / (1024 * 1024),
+        peak_rss_mb=peak_rss_mb,
     )
 
     logger.info(report.summary_str())
 
     return vnscript, report
-
-
-def _load_canonical_emotions() -> set[str]:
-    """Load canonical emotion labels from configs/emotions.yaml."""
-    import yaml
-    from pathlib import Path
-
-    path = Path("configs/emotions.yaml")
-    if not path.exists():
-        return {"neutral", "joy", "sadness", "anger", "fear", "surprise", "disgust"}
-
-    with open(path) as f:
-        data = yaml.safe_load(f) or {}
-
-    canonical = set(data.get("canonical_emotions", []))
-    if not canonical:
-        canonical = {"neutral", "joy", "sadness", "anger", "fear", "surprise", "disgust"}
-    return canonical
