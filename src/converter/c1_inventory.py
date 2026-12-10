@@ -7,31 +7,36 @@ from __future__ import annotations
 
 import hashlib
 import re
-from typing import Literal, Optional
+import sys
+from pathlib import Path
+from typing import Literal
 
 from rapidfuzz import fuzz
 
+repository_root = str(Path(__file__).resolve().parents[2])
+if repository_root not in sys.path:
+    sys.path.insert(0, repository_root)
+
 from src.converter.config import CharacterConfig, NarratorConfig
 from src.converter.constants import (
-    DEFAULT_ROLE_PATTERNS,
-    DEFAULT_TITLE_PREFIXES,
-    TITLE_PREFIXES_WITH_PERIODS,
-    NICKNAME_SUFFIXES,
-    POS_FALSE_POSITIVES,
-    PERSON_LABELS,
-    PERSON_DEPS,
     COMMON_CHINESE_SURNAMES,
     COMPOUND_CHINESE_SURNAMES,
-    PRONOUNS,
-    PRONOUN_STOPLIST,
     DEFAULT_ATTRIBUTION_VERBS,
+    DEFAULT_ROLE_PATTERNS,
+    NICKNAME_SUFFIXES,
+    PERSON_DEPS,
+    PERSON_LABELS,
+    POS_FALSE_POSITIVES,
+    PRONOUN_STOPLIST,
+    PRONOUNS,
+    TITLE_PREFIXES_WITH_PERIODS,
 )
+from src.converter.model_manager import get_model, release_model
 from src.converter.models import (
     Chapter,
-    Paragraph,
-    Mention,
     Character,
     CharacterInventory,
+    Mention,
     PreprocessResult,
 )
 from src.converter.quotes import (
@@ -40,8 +45,6 @@ from src.converter.quotes import (
     count_i_speech_tags_outside_quotes,
     count_tokens_outside_quotes,
 )
-from src.converter.model_manager import get_model, release_model
-
 
 # --------------------------------------------------------------------------- #
 # Helpers
@@ -209,8 +212,6 @@ def _extract_entities_from_chapter(
 
         # Strip titles from entity text to get canonical name
         # e.g., "The Marion Wheeler" -> "Marion Wheeler"
-        ent_text = _strip_titles(_strip_nickname_suffixes(ent.text), prefixes)
-
         mentions.append(Mention(
             text=ent.text,  # Keep original text for mention
             chapter=chapter.index,
@@ -443,7 +444,7 @@ def _resolve_coreferences_chunked(
                 # Find which paragraph this falls in
                 char_offset = 0
                 para = None
-                for pi, p in enumerate(chapters[ch_idx - 1].paragraphs):
+                for p in chapters[ch_idx - 1].paragraphs:
                     if full_char_start >= char_offset and full_char_start < char_offset + len(p.text):
                         para = p
                         break
@@ -516,7 +517,6 @@ def _resolve_coreferences(
             for cluster in clusters:
                 # Find antecedent (non-pronoun mention) in cluster
                 antecedent_text = None
-                antecedent_span = None
                 for token_start, token_end in cluster:
                     mapping = char_map.get((token_start, token_end))
                     if mapping is None:
@@ -526,7 +526,6 @@ def _resolve_coreferences(
                     if span_text.lower() not in PRONOUNS:
                         if antecedent_text is None or len(span_text) > len(antecedent_text):
                             antecedent_text = span_text
-                            antecedent_span = (char_start, char_end)
 
                 if antecedent_text is None:
                     continue
@@ -593,11 +592,12 @@ def _extract_role_mentions(
 
     for ch in chapters:
         for para in ch.paragraphs:
-            if "“" in para.text or "”" in para.text or '"' in para.text:
-                continue
+            quote_mask = build_quote_mask(para.text)
 
             for pattern in compiled:
                 for match in pattern.finditer(para.text):
+                    if any(quote_mask[match.start():match.end()]):
+                        continue
                     mentions.append(Mention(
                         text=match.group(0),
                         chapter=ch.index,
@@ -633,8 +633,6 @@ def _detect_name_convention(name: str, prefixes: tuple[str, ...]) -> str:
     # This is imperfect but works for most cases
 
     first = parts[0].lower()
-    last = parts[-1].lower()
-
     if first in COMMON_CHINESE_SURNAMES or first in COMPOUND_CHINESE_SURNAMES:
         return "chinese"
 
@@ -830,15 +828,6 @@ def _cluster_aliases(
         else:
             # Prefer the most complete form: most tokens, then longest length
             # But penalize forms with possessives, titles, or nickname suffixes
-            stripped_forms = [_strip_titles(_strip_nickname_suffixes(n), prefixes) for n in all_names]
-            # Score: (token_count, character_length, -has_possessive, -has_title, -has_suffix)
-            def score_form(form: str) -> tuple[int, int, int, int, int]:
-                parts = form.split()
-                has_possessive = 1 if re.search(r"['’]s\b", form, re.IGNORECASE) else 0
-                has_title = 1 if any(form.lower().startswith(p + " ") for p in prefixes) else 0
-                has_suffix = 1 if any(form.lower().endswith("-" + s) or form.lower().endswith(s)
-                                     for s in NICKNAME_SUFFIXES) else 0
-                return (len(parts), len(form), -has_possessive, -has_title, -has_suffix)
             # Score each original name (score_form expects original name to check possessives/suffixes)
             def score_form(form: str) -> tuple[int, int, int, int, int, int, int]:
                 # Strip leading possessives for token counting
@@ -1089,7 +1078,7 @@ def _count_fp_paragraphs(narration_text: str, para_info: list[tuple[int, int, in
     # Must use single f-string for both alternatives to interpolate {subject} in both
     minimal_attrib_pattern = re.compile(
         rf'^\s*(?:{subject}\s+)?(?:' + attrib_verb_regex + r')\b\s*[.!?]?\s*$'
-        rf'|^\s*(?:' + attrib_verb_regex + r')\b\s+' + subject + r'\s*[.!?]?\s*$',
+        r'|^\s*(?:' + attrib_verb_regex + r')\b\s+' + subject + r'\s*[.!?]?\s*$',
         re.IGNORECASE
     )
 
@@ -1180,11 +1169,11 @@ def _identify_pov_character(
     characters: list[Character],
     method: str = "first_person_pronoun",
     all_mentions: list[Mention] | None = None,
-) -> Optional[str]:
+) -> str | None:
     """
     Identify the POV character from mentions in narration.
     Returns character ID or None.
-    
+
     Priority order:
     1. Character with most first-person pronoun resolutions in NARRATION (coref)
     2. Character with most name mentions in narration (if few/no FP pronouns)
@@ -1220,7 +1209,7 @@ def _identify_pov_character(
                 continue
 
             narration_lower = narration_text.lower()
-            
+
             for char in characters:
                 for alias in char.aliases:
                     alias_lower = alias.lower()
@@ -1264,7 +1253,7 @@ def _detect_narrator(
     characters: list[Character],
     narrator_cfg: NarratorConfig,
     all_mentions: list[Mention] | None = None,
-) -> Optional[str]:
+) -> str | None:
     """
     Detect first-person POV character from NARRATION ONLY.
 
@@ -1356,14 +1345,13 @@ def _detect_narrator(
 def _find_dialogue_first_person_character(
     chapters: list[Chapter],
     characters: list[Character],
-) -> Optional[str]:
+) -> str | None:
     """
     Find character who uses "I said/asked/replied" in dialogue tags.
     This is a strong indicator of the 1st-person narrator.
 
     Uses count_i_speech_tags_outside_quotes which properly masks quoted text.
     """
-    from src.converter.quotes import count_i_speech_tags_outside_quotes
 
     # Combine all text from chapters
     full_text = ""
@@ -1515,7 +1503,8 @@ def build_inventory(
 
 if __name__ == "__main__":
     import sys
-    from src.converter.preprocess import preprocess
+
+    from src.converter.c0_preprocess import preprocess
 
     result = preprocess(sys.argv[1])
     cfg = CharacterConfig(ner_model="spacy_sm")
