@@ -12,8 +12,6 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Optional
 
-from sentence_transformers import SentenceTransformer
-
 from src.converter.config import SegmentConfig
 from src.converter.models import (
     DialogueLine,
@@ -34,9 +32,13 @@ logger = logging.getLogger(__name__)
 class _LineFeatures:
     """Extracted features for a single line."""
     line_idx: int
+    chapter: int
+    paragraph: int
     scene_break_before: bool
     time_cue: Optional[TimeOfDay]
+    time_inherited: bool
     loc_cue: Optional[str]
+    loc_inherited: bool
     pov_character: Optional[str]
     speaker_id: Optional[str]
     kind: str  # "narration" | "spoken" | "thought"
@@ -58,9 +60,13 @@ def _extract_line_features(lines: list[DialogueLine]) -> list[_LineFeatures]:
 
         features.append(_LineFeatures(
             line_idx=i,
+            chapter=rl.chapter,
+            paragraph=rl.paragraph,
             scene_break_before=rl.scene_break_before,
             time_cue=cl.time_cue,
+            time_inherited=cl.time_inherited,
             loc_cue=cl.loc_cue,
+            loc_inherited=cl.loc_inherited,
             pov_character=cl.pov_character,
             speaker_id=speaker,
             kind=line.kind,
@@ -106,7 +112,7 @@ def _detect_hard_boundaries(
 ) -> list[bool]:
     """Detect hard (structural) boundaries between lines (True = boundary AFTER this line).
 
-    Hard boundaries: scene breaks, time changes, location changes, POV changes.
+    Hard boundaries: scene breaks, chapter boundaries, explicit location changes.
     These ALWAYS create a segment boundary, regardless of segment length.
     """
     n = len(features)
@@ -121,26 +127,20 @@ def _detect_hard_boundaries(
             boundaries[i] = True
             continue
 
-        # Time cue change
-        if config.time_change_boundary:
-            if curr.time_cue != nxt.time_cue:
-                if curr.time_cue is not None and nxt.time_cue is not None:
-                    boundaries[i] = True
-                    continue
+        # Chapter boundary
+        if config.chapter_boundary:
+            if curr.chapter != nxt.chapter:
+                boundaries[i] = True
+                continue
 
-        # Location cue change
+        # Explicit location cue change (not inherited)
         if config.location_change_boundary:
             if curr.loc_cue != nxt.loc_cue:
                 if curr.loc_cue is not None and nxt.loc_cue is not None:
-                    boundaries[i] = True
-                    continue
-
-        # POV character change
-        if config.pov_change_boundary:
-            if curr.pov_character != nxt.pov_character:
-                if curr.pov_character is not None and nxt.pov_character is not None:
-                    boundaries[i] = True
-                    continue
+                    # Only break on explicit location changes, not inherited ones
+                    if not nxt.loc_inherited:
+                        boundaries[i] = True
+                        continue
 
     return boundaries
 
@@ -150,7 +150,7 @@ def _detect_soft_boundaries(
     config: SegmentConfig,
     hard_boundaries: list[bool],
 ) -> list[bool]:
-    """Detect soft boundaries (character presence shift, embedding drop).
+    """Detect soft boundaries (time change, POV change, character presence shift, embedding drop).
 
     Soft boundaries only create a segment if the resulting segment meets min_length.
     They are not considered at positions that already have hard boundaries.
@@ -162,7 +162,25 @@ def _detect_soft_boundaries(
         if hard_boundaries[i]:
             continue  # Already a hard boundary
 
-        # Character presence shift
+        curr = features[i]
+        nxt = features[i + 1]
+
+        # Time cue change (explicit, not inherited) - soft boundary
+        if config.time_change_boundary:
+            if curr.time_cue != nxt.time_cue:
+                if curr.time_cue is not None and nxt.time_cue is not None:
+                    if not nxt.time_inherited:
+                        boundaries[i] = True
+                        continue
+
+        # POV character change (explicit, not inherited) - soft boundary
+        if config.pov_change_boundary:
+            if curr.pov_character != nxt.pov_character:
+                if curr.pov_character is not None and nxt.pov_character is not None:
+                    boundaries[i] = True
+                    continue
+
+        # Character presence shift - soft boundary
         if config.character_presence_change:
             chars_before = _character_set_in_window(features, i, config.presence_window)
             chars_after = _character_set_in_window(features, i + 1, config.presence_window)
@@ -173,6 +191,10 @@ def _detect_soft_boundaries(
                     continue
 
     return boundaries
+
+
+# Module-level cache for embedding model in this stage
+_embedding_model_cache: dict[str, Any] = {}
 
 
 def _compute_embedding_boundaries(
@@ -187,15 +209,30 @@ def _compute_embedding_boundaries(
     if not config.use_embeddings:
         return [False] * (len(features) - 1)
 
-    try:
-        model = SentenceTransformer(config.embedding_model)
-    except Exception as e:
-        logger.warning(f"Failed to load embedding model {config.embedding_model}: {e}")
-        return [False] * (len(features) - 1)
+    from src.converter.model_manager import get_model, release_model
+
+    model_key = f"sentence_transformer:{config.embedding_model}"
+    # Use module-level cache to avoid multiple get_model calls
+    if model_key not in _embedding_model_cache:
+        try:
+            _embedding_model_cache[model_key] = get_model(model_key)
+        except Exception as e:
+            raise RuntimeError(
+                f"Failed to load embedding model '{config.embedding_model}': {e}. "
+                "Fix: ensure model is downloaded (first run auto-downloads) or use --config configs/pipeline1_light.yaml"
+            ) from e
+
+    model = _embedding_model_cache[model_key]
 
     # Get embeddings for all lines
     texts = [f.text for f in features]
     embeddings = model.encode(texts, show_progress_bar=False)
+
+    # Release model after use (decrements ref count)
+    release_model(model_key)
+
+    # Clear local cache
+    _embedding_model_cache.pop(model_key, None)
 
     boundaries = [False] * (len(features) - 1)
     for i in range(len(features) - 1):

@@ -28,8 +28,6 @@ class PreprocessConfig:
     single_newline_paragraphs: bool = False
     drop_noise: bool = True
     extra_noise_patterns: tuple[str, ...] = ()
-    # Note: quote_pairs moved to BoundaryConfig; kept here for backward compat if needed
-    quote_pairs: dict[str, str] = field(default_factory=lambda: ALL_QUOTE_PAIRS)
 
 
 @dataclass(frozen=True)
@@ -42,13 +40,13 @@ class NarratorConfig:
     """
     enabled: bool = True
     # First-person pronoun rate in narration (per 100 tokens outside quotes)
-    min_fp_rate_per_100: float = 3.0
+    min_fp_rate_per_100: float = 1.0
     # Minimum ratio of narration paragraphs containing first-person pronouns
-    min_fp_paragraph_ratio: float = 0.3
+    min_fp_paragraph_ratio: float = 0.15
     # Method to identify POV character from narration mentions
-    pov_identification: Literal["most_mentioned", "first_mentioned"] = "most_mentioned"
-    # Require both signals (AND) or either (OR)
-    require_both_signals: bool = False
+    pov_identification: Literal["most_mentioned", "first_person_pronoun"] = "first_person_pronoun"
+    # Require both signals (AND) or either (OR) - True prevents false positives from isolated FP slip-ups
+    require_both_signals: bool = True
 
 
 @dataclass(frozen=True)
@@ -56,9 +54,17 @@ class CharacterConfig:
     ner_model: Literal["spacy_sm", "spacy_trf", "flair"] = "spacy_sm"
     coref_model: Literal["fastcoref", "lingmess", "none"] = "fastcoref"
     fuzzy_threshold: int = 85
-    title_prefixes: tuple[str, ...] = TITLE_PREFIXES_WITH_PERIODS
+    # Title prefixes matching configs/pipeline1.yaml (without periods; _strip_titles handles both)
+    title_prefixes: tuple[str, ...] = (
+        "young master", "senior brother", "junior brother", "senior sister", "junior sister",
+        "sect master", "patriarch", "matriarch", "daoist master", "senior", "elder", "master",
+        "lord", "lady", "prince", "princess", "emperor", "empress", "general", "commander",
+        "ancestor", "daoist", "venerable", "reverend", "sage", "immortal", "cultivator",
+        "brother", "sister", "uncle", "aunt", "grandfather", "grandmother", "father", "mother",
+        "son", "daughter", "cousin", "mr", "mrs", "ms", "dr", "prof", "sir", "madam",
+    )
     min_mentions_for_character: int = 2
-    role_patterns: tuple[str, ...] = DEFAULT_ROLE_PATTERNS
+    role_patterns: tuple[str, ...] = ()
     narrator: NarratorConfig = field(default_factory=NarratorConfig)
     # DEPRECATED: kept for backward compat, not used with new metrics
     narrator_detection: bool = True
@@ -109,7 +115,7 @@ class DialogueConfig:
 
 @dataclass(frozen=True)
 class MentionLinkingConfig:
-    min_match_score: int = 8
+    min_match_score: int = 3
     context_weights: "ContextWeights" = field(default_factory=lambda: ContextWeights())
 
 
@@ -117,7 +123,7 @@ class MentionLinkingConfig:
 class ContextWeights:
     quoted_dialogue: int = 10
     italic_thought: int = 8
-    narration: int = 0
+    narration: int = 3
     scare_quote: int = -5
     near_attribution_tag: int = 5
 
@@ -172,13 +178,13 @@ class SegmentConfig:
 
     Hard boundaries (always enforced):
     - scene_break_boundary: break at scene_break_before
-    - time_change_boundary: break when time_cue changes
-    - location_change_boundary: break when loc_cue changes
-    - pov_change_boundary: break when pov_character changes
+    - chapter_boundary: break at chapter boundaries
+    - location_change_boundary: break when loc_cue changes SIGNIFICANTLY (not inherited)
 
-    Soft boundary (character presence shift):
-    - character_presence_change: break when Jaccard similarity of character sets
-      in presence_window drops below presence_jaccard_threshold
+    Soft boundaries (only create segment if resulting segment meets min_segment_lines):
+    - time_change_boundary: break when time_cue changes (explicit, not inherited)
+    - pov_change_boundary: break when pov_character changes (explicit, not inherited)
+    - character_presence_change: break when Jaccard similarity drops below threshold
 
     Embedding tiebreaker (optional):
     - use_embeddings: enable cosine-similarity drop detection
@@ -190,17 +196,20 @@ class SegmentConfig:
     """
     # Hard boundary triggers
     scene_break_boundary: bool = True
-    time_change_boundary: bool = True
+    chapter_boundary: bool = True
     location_change_boundary: bool = True
-    pov_change_boundary: bool = True
-    character_presence_change: bool = True
+
+    # Soft boundary triggers (require min_segment_lines)
+    time_change_boundary: bool = False
+    pov_change_boundary: bool = False
+    character_presence_change: bool = False
 
     # Character presence window
     presence_window: int = 5
     presence_jaccard_threshold: float = 0.3
 
     # Embedding tiebreaker (optional)
-    use_embeddings: bool = False
+    use_embeddings: bool = True
     embedding_threshold: float = 0.65
     embedding_model: str = "all-MiniLM-L6-v2"
 
@@ -217,7 +226,7 @@ class ExporterConfig:
     format: Literal["json", "renpy", "both"] = "json"
     output_dir: str = "data/output"
     dialogue_box_limit: int = 280
-    auto_split_long_lines: bool = False
+    auto_split_long_lines: bool = True
     include_source_refs: bool = True
     include_emotions: bool = True
     include_stats: bool = True
@@ -246,10 +255,69 @@ class PipelineConfig:
 # Config Loading
 # --------------------------------------------------------------------------- #
 
+# Known top-level config sections
+KNOWN_TOP_LEVEL_KEYS = {
+    "preprocess", "characters", "boundary", "speaker", "dialogue",
+    "cues", "emotions", "segment", "exporter",
+}
+
+# Known keys per section (for validation) - only direct keys, not nested structures
+KNOWN_SECTION_KEYS = {
+    "preprocess": {"single_newline_paragraphs", "drop_noise", "extra_noise_patterns"},
+    "characters": {"ner_model", "coref_model", "fuzzy_threshold", "title_prefixes", "min_mentions_for_character",
+                   "role_patterns", "narrator", "narrator_detection", "narrator_min_consistency"},
+    "boundary": {"sentence_splitter", "quote_pairs", "custom_attribution_verbs", "max_attribution_distance",
+                 "scare_quote_threshold", "scare_quote_max_tag_distance"},
+    "speaker": {"attribution_window", "use_alternation", "min_confidence", "llm_fallback", "llm_model",
+                "llm_confidence_threshold"},
+    "dialogue": {"classifier", "confidence_threshold", "device", "batch_size", "llm_fallback", "llm_model",
+                 "llm_confidence_threshold", "merge_adjacent_same_speaker", "thought_min_words"},
+    "cues": {"mention_linking", "setting", "time", "pov"},
+    "emotions": {"model", "return_spans", "min_words_for_emotion", "dominant_top_k", "device", "batch_size"},
+    "segment": {"scene_break_boundary", "chapter_boundary", "time_change_boundary", "location_change_boundary", "pov_change_boundary",
+                "character_presence_change", "presence_window", "presence_jaccard_threshold", "use_embeddings",
+                "embedding_threshold", "embedding_model", "min_segment_lines", "min_segment_length",  # deprecated
+                "event_grouping", "max_gap_lines"},
+    "exporter": {"format", "output_dir", "dialogue_box_limit", "auto_split_long_lines", "include_source_refs",
+                 "include_emotions", "include_stats"},
+}
+
+
+def _validate_config_keys(raw: dict, prefix: str = "") -> None:
+    """Validate config keys, warn on unknown keys."""
+    if prefix == "":
+        # Top-level validation
+        unknown = set(raw.keys()) - KNOWN_TOP_LEVEL_KEYS
+        if unknown:
+            import warnings
+            warnings.warn(
+                f"Unknown top-level config keys: {sorted(unknown)}",
+                UserWarning,
+                stacklevel=3,
+            )
+    else:
+        # Section-level validation (direct keys only)
+        known = KNOWN_SECTION_KEYS.get(prefix, set())
+        unknown = set(raw.keys()) - known
+        if unknown:
+            import warnings
+            warnings.warn(
+                f"Unknown config keys in '{prefix}': {sorted(unknown)}",
+                UserWarning,
+                stacklevel=3,
+            )
+
+
 def load_config(path: str | Path) -> PipelineConfig:
     """Load pipeline configuration from YAML file."""
     with open(path) as f:
         raw = yaml.safe_load(f) or {}
+
+    # Validate config keys
+    _validate_config_keys(raw)
+    for section in KNOWN_TOP_LEVEL_KEYS:
+        if section in raw:
+            _validate_config_keys(raw[section], section)
 
     return PipelineConfig(
         preprocess=_build_preprocess_config(raw.get("preprocess", {})),
@@ -269,7 +337,6 @@ def _build_preprocess_config(cfg: dict) -> PreprocessConfig:
         single_newline_paragraphs=cfg.get("single_newline_paragraphs", False),
         drop_noise=cfg.get("drop_noise", True),
         extra_noise_patterns=tuple(cfg.get("extra_noise_patterns", [])),
-        quote_pairs=cfg.get("quote_pairs", {}),
     )
 
 
@@ -282,10 +349,10 @@ def _build_character_config(cfg: dict) -> CharacterConfig:
     narrator_cfg = cfg.get("narrator", {})
     narrator_config = NarratorConfig(
         enabled=narrator_cfg.get("enabled", True),
-        min_fp_rate_per_100=narrator_cfg.get("min_fp_rate_per_100", 3.0),
-        min_fp_paragraph_ratio=narrator_cfg.get("min_fp_paragraph_ratio", 0.3),
-        pov_identification=narrator_cfg.get("pov_identification", "most_mentioned"),
-        require_both_signals=narrator_cfg.get("require_both_signals", False),
+        min_fp_rate_per_100=narrator_cfg.get("min_fp_rate_per_100", 1.0),
+        min_fp_paragraph_ratio=narrator_cfg.get("min_fp_paragraph_ratio", 0.15),
+        pov_identification=narrator_cfg.get("pov_identification", "first_person_pronoun"),
+        require_both_signals=narrator_cfg.get("require_both_signals", True),
     )
 
     # Backward compat: if old flat keys present and narrator not explicitly set, map them
@@ -303,7 +370,7 @@ def _build_character_config(cfg: dict) -> CharacterConfig:
             )
 
     return CharacterConfig(
-        ner_model=cfg.get("ner_model", "spacy_sm"),
+        ner_model=cfg.get("ner_model", "spacy_trf"),
         coref_model=cfg.get("coref_model", "fastcoref"),
         fuzzy_threshold=cfg.get("fuzzy_threshold", 85),
         title_prefixes=tuple(title_prefixes),
@@ -400,7 +467,7 @@ def _build_cues_config(cfg: dict) -> CuesConfig:
 
 def _build_emotion_config(cfg: dict) -> EmotionConfig:
     return EmotionConfig(
-        model=cfg.get("model", "nrc"),
+        model=cfg.get("model", "distilroberta"),
         return_spans=cfg.get("return_spans", True),
         min_words_for_emotion=cfg.get("min_words_for_emotion", 1),
         dominant_top_k=cfg.get("dominant_top_k", 1),
@@ -410,6 +477,18 @@ def _build_emotion_config(cfg: dict) -> EmotionConfig:
 
 
 def _build_segment_config(cfg: dict) -> SegmentConfig:
+    # Accept min_segment_lines (preferred) with min_segment_length as deprecated alias
+    min_segment_lines = cfg.get("min_segment_lines")
+    if min_segment_lines is None:
+        min_segment_lines = cfg.get("min_segment_length", 3)
+        if "min_segment_length" in cfg:
+            import warnings
+            warnings.warn(
+                "min_segment_length is deprecated; use min_segment_lines instead",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+
     return SegmentConfig(
         scene_break_boundary=cfg.get("scene_break_boundary", True),
         time_change_boundary=cfg.get("time_change_boundary", True),
@@ -418,10 +497,10 @@ def _build_segment_config(cfg: dict) -> SegmentConfig:
         character_presence_change=cfg.get("character_presence_change", True),
         presence_window=cfg.get("presence_window", 5),
         presence_jaccard_threshold=cfg.get("presence_jaccard_threshold", 0.3),
-        use_embeddings=cfg.get("use_embeddings", False),
+        use_embeddings=cfg.get("use_embeddings", True),
         embedding_threshold=cfg.get("embedding_threshold", 0.65),
         embedding_model=cfg.get("embedding_model", "all-MiniLM-L6-v2"),
-        min_segment_lines=cfg.get("min_segment_length", 3),
+        min_segment_lines=min_segment_lines,
         event_grouping=cfg.get("event_grouping", "chapter"),
         max_gap_lines=cfg.get("max_gap_lines", 50),
     )
@@ -465,9 +544,17 @@ def merge_config(base: PipelineConfig, overrides: dict) -> PipelineConfig:
 
 
 def _merge_dataclass(obj, overrides: dict):
-    """Create new dataclass instance with overrides applied."""
+    """Create new dataclass instance with overrides applied recursively."""
     if not overrides:
         return obj
-    fields = {f.name: getattr(obj, f.name) for f in obj.__dataclass_fields__.values()}
-    fields.update(overrides)
+    fields = {}
+    for f in obj.__dataclass_fields__.values():
+        val = getattr(obj, f.name)
+        # If override has nested dict for this field and field is a dataclass, recurse
+        if f.name in overrides and isinstance(overrides[f.name], dict) and hasattr(val, '__dataclass_fields__'):
+            fields[f.name] = _merge_dataclass(val, overrides[f.name])
+        elif f.name in overrides:
+            fields[f.name] = overrides[f.name]
+        else:
+            fields[f.name] = val
     return obj.__class__(**fields)
