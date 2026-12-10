@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 import yaml
 
-from src.eval.cli import add_evaluation_arguments, evaluate_from_args
+from src.eval.cli import add_evaluation_arguments, compare_from_args, evaluate_from_args
 from src.extractor.renpy_parser import extract_vnscript
 
 if TYPE_CHECKING:
@@ -195,6 +195,16 @@ def main():
     add_evaluation_arguments(parser)
     args = parser.parse_args()
 
+    if args.compare_outputs:
+        if args.eval or args.source is not None or args.pipeline is not None or args.is_text or args.config != "configs/pipeline1.yaml":
+            parser.error("--compare-outputs cannot be combined with --eval or conversion options")
+        try:
+            return compare_from_args(args)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+    if args.reference_verified:
+        parser.error("--reference-verified requires --compare-outputs PIPELINE1_STAGE8 PIPELINE2")
+
     if args.eval:
         if args.source is not None or args.pipeline is not None or args.is_text or args.config != "configs/pipeline1.yaml":
             parser.error("--eval cannot be combined with a source, --pipeline, --is-text or --config")
@@ -205,9 +215,9 @@ def main():
         return
     if any(getattr(args, option) is not None for option in (
             "weights", "min_similarity", "max_group", "max_cells", "character_map", "known_empty_emotions")):
-        parser.error("evaluation options require --eval PREDICTED REFERENCE")
+        parser.error("evaluation options require --eval PREDICTED REFERENCE or --compare-outputs PIPELINE1_STAGE8 PIPELINE2")
     if args.source is None:
-        parser.error("source is required unless --eval PREDICTED REFERENCE is used")
+        parser.error("source is required unless --eval or --compare-outputs is used")
 
     if args.pipeline == "2":
         if args.is_text:
@@ -335,4 +345,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

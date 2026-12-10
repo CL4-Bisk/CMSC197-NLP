@@ -375,6 +375,38 @@ segmenter:
 
 ## Evaluation Framework
 
+The intended final comparison is **Pipeline 1 stage-8 output versus Pipeline 2
+output**, both exported in the shared VNScript format in `src/schema.py`:
+
+```text
+Web novel -> Pipeline 1 through stage 8 -> VNScript JSON --+
+                                                        +-> format checks -> joint content score
+Ren'Py script -> Pipeline 2 ------------> VNScript JSON --+
+```
+
+Stage 8 is the assumed future export endpoint; this evaluator does not implement
+that stage. Existing revised stage-5/6 JSONs are intermediate data and are not
+accepted as final VNScript inputs. Schema-definition files are not story outputs.
+
+```powershell
+python main.py --compare-outputs pipeline1-stage8.json pipeline2.json -o joint-report.json
+```
+
+The report checks both outputs against the same format (including strict types,
+required collections, pipeline roles, IDs and computed export fields). A failure
+blocks joint content scoring. Valid outputs are aligned and compared for coverage,
+characters, speakers, line types, boundaries and emotions. Matching format alone
+does not produce a perfect content score.
+
+Default joint weights are coverage=.25, characters=.10, speakers=.20, lines=.20,
+events=.15 and emotions=.10. Undefined components are excluded with effective
+weights reported. These weights are adjustable starting choices. The score is
+**agreement** unless the Pipeline 2 reference has been independently checked; use
+`--reference-verified` only after that check to label it accuracy against a verified
+reference. Both outputs must cover the same story passage.
+
+### Existing predicted/reference evaluation
+
 Compare predicted VNScript JSON against an independently verified reference JSON
 covering the same story passage. Either pipeline's output can be evaluated.
 Pipeline 2 output must be checked against its raw script before use as a reference.

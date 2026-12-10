@@ -16,6 +16,10 @@ def add_evaluation_arguments(parser: argparse.ArgumentParser) -> None:
     group = parser.add_argument_group("evaluation (two JSON files covering the same passage)")
     group.add_argument("--eval", nargs=2, metavar=("PREDICTED", "REFERENCE"),
                        help="Evaluate against an independently verified VNScript JSON")
+    group.add_argument("--compare-outputs", nargs=2, metavar=("PIPELINE1_STAGE8", "PIPELINE2"),
+                       help="Check shared final-output format, then jointly score P1/P2 content agreement")
+    group.add_argument("--reference-verified", action="store_true",
+                       help="Declare the Pipeline 2 reference independently verified (--compare-outputs only)")
     group.add_argument("--weights", help="Component weights, e.g. lines=.5,speakers=.5")
     group.add_argument("--min-similarity", type=float, help="Minimum text similarity (default .75)")
     group.add_argument("--max-group", type=int, help="Maximum adjacent line group (default 3, limit 10)")
@@ -63,18 +67,18 @@ def _parse_weights(text):
     return weights
 
 
-def evaluate_from_args(args) -> None:
-    config = AlignmentConfig(**{key: getattr(args, key) for key in
-                                ("min_similarity", "max_group", "max_cells")
-                                if getattr(args, key) is not None})
-    predicted_path, reference_path = map(Path, args.eval)
+def _destination(args, script_paths):
     output = Path(args.output) if args.output else None
     auxiliary_paths = [Path(p) for p in (args.character_map, args.known_empty_emotions) if p]
     if output:
-        for source in (predicted_path, reference_path, *auxiliary_paths):
+        for source in (*script_paths, *auxiliary_paths):
             if output.resolve() == source.resolve() or (
                     output.exists() and source.exists() and output.samefile(source)):
                 raise ValueError(f"Refusing to overwrite evaluation input: {source}")
+    return output
+
+
+def _annotations(args):
     mapping = _read_json(args.character_map) if args.character_map else None
     if args.character_map and (not isinstance(mapping, dict)
                                 or any(not isinstance(k, str) or not isinstance(v, str)
@@ -83,6 +87,16 @@ def evaluate_from_args(args) -> None:
     known_empty = _read_json(args.known_empty_emotions) if args.known_empty_emotions else []
     if not isinstance(known_empty, list) or any(not isinstance(v, str) for v in known_empty):
         raise ValueError("known-empty emotion annotations must be a JSON list of line IDs")
+    return mapping, known_empty
+
+
+def evaluate_from_args(args) -> None:
+    config = AlignmentConfig(**{key: getattr(args, key) for key in
+                                ("min_similarity", "max_group", "max_cells")
+                                if getattr(args, key) is not None})
+    predicted_path, reference_path = map(Path, args.eval)
+    output = _destination(args, (predicted_path, reference_path))
+    mapping, known_empty = _annotations(args)
     report = evaluate_scripts(_read_script(predicted_path), _read_script(reference_path), config,
                               character_map=mapping, known_empty_emotions=known_empty,
                               weights=_parse_weights(args.weights))
@@ -97,3 +111,28 @@ def evaluate_from_args(args) -> None:
         print(f"Evaluation written to {output}", file=sys.stderr)
     else:
         sys.stdout.write(serialized)
+
+
+def compare_from_args(args) -> int:
+    from src.eval.paired import compare_pipeline_outputs
+
+    first_path, second_path = map(Path, args.compare_outputs)
+    output = _destination(args, (first_path, second_path))
+    mapping, known_empty = _annotations(args)
+    config = AlignmentConfig(**{key: getattr(args, key) for key in
+                                ("min_similarity", "max_group", "max_cells")
+                                if getattr(args, key) is not None})
+    report = compare_pipeline_outputs(_read_json(first_path), _read_json(second_path), config,
+                                      weights=_parse_weights(args.weights), character_map=mapping,
+                                      known_empty_emotions=known_empty,
+                                      reference_verified=args.reference_verified)
+    report["inputs"] = {"pipeline1": str(first_path), "pipeline2": str(second_path)}
+    report["annotations"] = {"explicit_character_map": mapping or {}, "known_empty_emotions": known_empty}
+    serialized = json.dumps(report, ensure_ascii=output is None, indent=2, allow_nan=False) + "\n"
+    if output:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(serialized, encoding="utf-8")
+        print(f"Joint evaluation written to {output}", file=sys.stderr)
+    else:
+        sys.stdout.write(serialized)
+    return 0 if report["status"] == "scored" else 1

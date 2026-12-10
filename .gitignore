@@ -11,3 +11,5 @@ data/output/*
 dist/
 build/
 data/
+examples/
+docs/superpowers/
