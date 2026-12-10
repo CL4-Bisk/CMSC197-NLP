@@ -1,9 +1,41 @@
 # Stage 6: Emotion Annotation
 
 **Module:** `src/converter/c6_emotions.py`  
-**Config:** `EmotionConfig` (in `config.py`)  
-**Input:** Corpus E (`DialogueLine` list from Stage 5)  
-**Output:** Corpus F — same `DialogueLine` list with `emotions` field added
+**Config:** `EmotionConfig` (in `src/converter/config.py`)  
+**Input:** Corpus E (`list[DialogueLine]` from Stage 5) — `kind`, `raw_text`, `speaker_id`, `stripped_tag`, `loc_cue`, `time_cue`  
+**Output:** Corpus F — same `DialogueLine` list with `emotions: list[dict]` added (label, confidence, source_label, trigger_spans)  
+**Externals:** `nrclex` (NRCLex), `transformers` + `torch` (distilroberta/GoEmotions)  
+**Purpose:** Annotate spoken/thought lines with 7 Ekman canonical emotions + neutral using NRC (lexicon), distilroberta, or GoEmotions. Provides trigger spans for NRC. Narration lines skipped.  
+**Outputs to:** Stage 7 (c7_segment) — emotions available for segment metadata; Stage 8 (c8_export) — included in VNScript
+
+---
+
+## Quick Start (User)
+
+```python
+from src.converter.c5_dialogue import attributed_to_dialogue
+from src.converter.c6_emotions import run_emotions
+from src.converter.config import load_config
+
+config = load_config("configs/pipeline1.yaml")
+dialogue = attributed_to_dialogue(attributed, config.dialogue)
+dialogue = run_emotions(dialogue, config.emotions)
+
+# Access emotions
+for dl in dialogue:
+    if dl.kind in ("spoken", "thought") and dl.emotions:
+        print(f"[{dl.attributed_line.speaker_id}] {dl.raw_text}")
+        for e in dl.emotions:
+            print(f"  -> {e['label']}: {e['confidence']:.3f}")
+```
+
+```bash
+# CLI (light config uses NRC, no transformers)
+python main.py novel.txt --stage 6 --config configs/pipeline1_light.yaml -o output.json
+
+# CLI (default config uses distilroberta)
+python main.py novel.txt --stage 6 -o output.json
+```
 
 ---
 
@@ -228,3 +260,16 @@ renpy_expression_map:
 ```
 
 Pipeline 2 (Renderer) can consume `DialogueLine.emotions` to auto-select sprites.
+
+---
+
+## Known Limitations (Dev)
+
+| Limitation | Details |
+|------------|---------|
+| **Model dependency** | distilroberta/GoEmotions require `transformers` + `torch` (~600 MB download); light config uses NRC (no ML) |
+| **NRC word-level only** | NRCLex matches individual words; misses phrase-level emotions (e.g., "not happy" → detects "happy") |
+| **Canonical mapping loss** | GoEmotions 28→7 mapping loses nuance (e.g., "admiration" and "joy" both → joy) |
+| **Trigger spans NRC-only** | distilroberta/GoEmotions don't provide word-level spans; `trigger_spans` null for transformer models |
+| **Narration skipped** | No emotion annotation on narration lines even if emotionally charged |
+| **Batch size tuning** | Default `batch_size=16` may OOM on CPU for large texts; adjust in config |

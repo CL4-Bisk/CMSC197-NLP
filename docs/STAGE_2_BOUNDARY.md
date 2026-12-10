@@ -1,15 +1,46 @@
 # Stage 2: Line Splitting / Boundary Detection / Corpus B (c2_boundary)
 
 **Module:** `src/converter/c2_boundary.py`  
-**Config:** `BoundaryConfig`  
-**Input:** `PreprocessResult` (chapters with paragraphs)  
-**Output:** `list[RawLine]` (Corpus B)
+**Config:** `BoundaryConfig` (in `src/converter/config.py`)  
+**Input:** `PreprocessResult` — `chapters` with `Paragraph.text`, `scene_break_before`  
+**Output:** `list[RawLine]` (Corpus B) — atomic lines with `quoted`, `italic`, `scare_quote`, `group_id`, `tag_of`  
+**Externals:** `spacy` (sentencizer) or `pysbd` (optional)  
+**Purpose:** Split paragraphs at quote/sentence boundaries; group quotes with attribution tags; detect scare quotes; preserve `*italic*` for thoughts.  
+**Outputs to:** Stage 3 (c3_cues) — `group_id`/`tag_of` for cue inheritance, `quoted`/`scare_quote`/`italic` for filtering
 
 ---
 
-## Purpose
+## Quick Start (User)
 
-Split preprocessed paragraphs into atomic lines at quote boundaries and sentence boundaries. Group quotes with their attribution tags (`group_id`, `tag_of`). Flag scare quotes so they aren't treated as dialogue in downstream stages.
+```python
+from src.converter.c0_preprocess import preprocess
+from src.converter.c2_boundary import split_boundary, BoundaryConfig
+
+prep = preprocess("novel.txt")
+beats = split_boundary(prep)
+
+# Custom config
+cfg = BoundaryConfig(sentence_splitter="spacy", scare_quote_threshold=5)
+beats = split_boundary(prep, cfg)
+
+# Access
+for line in beats:
+    if line.quoted and not line.scare_quote:
+        print(f"Dialogue: {line.text} (group={line.group_id})")
+    elif line.scare_quote:
+        print(f"Scare quote: {line.text}")
+    elif line.italic:
+        print(f"Thought: {line.text}")
+```
+
+```bash
+# CLI
+python main.py novel.txt --stage 2 -o output.json
+```
+
+---
+
+## Pipeline Architecture
 
 ---
 
@@ -366,3 +397,16 @@ PYTHONPATH=. pytest tests/convert/test_2_boundary.py -v
 - `italic` → potential internal monologue cues
 - `char_start/end` → precise position for cue linking
 - `scene_break_before` → hard reset for setting/time/POV inheritance
+
+---
+
+## Known Limitations (Dev)
+
+| Limitation | Details |
+|------------|---------|
+| **Quote carryover edge cases** | Multi-paragraph quotes with mismatched openers/closers may drop carryover silently |
+| **Internal tag detection** | Heuristic-based; may misclassify tags in complex nested structures |
+| **Scare quote threshold tuning** | Default threshold (4) may over/under-detect depending on writing style; no per-genre calibration |
+| **Sentence splitting** | spaCy sentencizer may split abbreviations (e.g., "Dr. Smith") incorrectly; pySBD alternative available |
+| **Same-character continuation** | Only handles straight quotes (`"`); curly/guillemet continuation not implemented |
+

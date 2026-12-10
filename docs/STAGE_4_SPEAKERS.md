@@ -1,22 +1,50 @@
 # Stage 4: Speaker Attribution (c4_speakers)
 
 **Module:** `src/converter/c4_speakers.py`  
-**Config:** `SpeakerConfig`  
-**Input:** `list[CuedLine]` (Corpus C) + `CharacterInventory`  
-**Output:** `list[AttributedLine]` (Corpus D)
+**Config:** `SpeakerConfig` (in `src/converter/config.py`)  
+**Input:** `list[CuedLine]` (Corpus C) + `CharacterInventory` (`characters`, `registry`)  
+**Output:** `list[AttributedLine]` (Corpus D) — adds `speaker_id`, `speaker_conf`, `speaker_method`  
+**Externals:** `rapidfuzz` (for tag parsing)  
+**Purpose:** Assign speakers via cascade: explicit tags → coref (pronouns) → nearest narration mention → alternation (2 speakers) → context fallback → LLM (stubbed). Filters by `min_confidence`.  
+**Outputs to:** Stage 5 (c5_dialogue) — `speaker_id`/`conf`/`method` for classification, `group_id`/`tag_of` for quote merging
 
 ---
 
-## Purpose
+## Quick Start (User)
 
-Assign a `speaker_id` to each dialogue line using a cascade of strategies, from most to least reliable:
+```python
+from src.converter.c0_preprocess import preprocess
+from src.converter.c1_inventory import build_inventory, CharacterConfig
+from src.converter.c2_boundary import split_boundary
+from src.converter.c3_cues import annotate_cues, CuesConfig
+from src.converter.c4_speakers import assign_speakers, SpeakerConfig
+from src.converter.config import load_config
 
-1. **Explicit attribution tags** (from Stage 2 `group_id`/`tag_of`)
-2. **Coreference resolution** (pronouns → last speaker)
-3. **Nearest named character** in narration context window
-4. **Alternation heuristic** (A/B/A/B for two-speaker dialogue)
-5. **Context fallback** (most recently mentioned character)
-6. **LLM fallback** (future, for low-confidence cases)
+cfg = load_config("configs/pipeline1.yaml")
+
+prep = preprocess("novel.txt", cfg.preprocess)
+inv = build_inventory(prep, cfg.characters)
+beats = split_boundary(prep, cfg.boundary)
+cues = annotate_cues(beats, inv, cfg.cues)
+attributed = assign_speakers(cues, inv.characters, inv, cfg.speaker)
+
+# Access
+for al in attributed:
+    if al.speaker_id:
+        char_name = next(c.canonical_name for c in inv.characters if c.id == al.speaker_id)
+        print(f"[{al.speaker_method}:{al.speaker_conf:.0%}] {char_name}: {al.cued_line.raw_line.text}")
+    else:
+        print(f"[N] {al.cued_line.raw_line.text}")
+```
+
+```bash
+# CLI
+python main.py novel.txt --stage 4 -o output.json
+```
+
+---
+
+## Pipeline Architecture
 
 ---
 
@@ -292,3 +320,15 @@ PYTHONPATH=. pytest tests/convert/test_4_speakers.py -v
 - `speaker_method` → quality signal for downstream
 - `cued_line.raw_line.group_id` / `tag_of` → merge quotes with tags
 - `cued_line.mentions` → emotion context
+
+---
+
+## Known Limitations (Dev)
+
+| Limitation | Details |
+|------------|---------|
+| **Pronoun tag resolution** | "he said", "she replied", "I asked" in tags fall back to nearest narration character instead of dialogue history coref |
+| **Narrator "I said" not detected** | First-person narrator tags not resolved via `is_narrator` flag; treated as regular pronoun |
+| **Alternation guard** | Only triggers with exactly 2 recent speakers; fails with 3+ speakers even if pattern exists |
+| **Confidence calibration** | Fixed confidences (tag=0.95, coref=0.85, nearest=0.7, alternation=0.6, context=0.5) not learned |
+| **LLM fallback stubbed** | `llm_fallback=True` returns unchanged; no actual LLM integration |

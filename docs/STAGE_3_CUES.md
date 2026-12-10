@@ -1,19 +1,50 @@
 # Stage 3: Cue Annotation (c3_cues)
 
 **Module:** `src/converter/c3_cues.py`  
-**Config:** `CuesConfig`  
-**Input:** `list[RawLine]` (Corpus B) + `CharacterInventory`  
-**Output:** `list[CuedLine]` (Corpus C)
+**Config:** `CuesConfig` (in `src/converter/config.py`)  
+**Input:** `list[RawLine]` (Corpus B) + `CharacterInventory` (`registry`, `mention_index`)  
+**Output:** `list[CuedLine]` (Corpus C) — adds `mentions`, `loc_cue`, `time_cue`, `pov_character`, inheritance flags  
+**Externals:** `sentence-transformers` (optional, for embedding fallback), `numpy`  
+**Purpose:** Link mentions to characters with context-weighted scoring; detect setting/time via rules + embeddings; track POV from italic lines; inherit cues across lines with scene-break reset.  
+**Outputs to:** Stage 4 (c4_speakers) — `mentions` for attribution candidates, `loc_cue`/`time_cue`/`pov_character` for context
 
 ---
 
-## Purpose
+## Quick Start (User)
 
-Enrich Corpus B lines with:
-1. **Mention linking** — Link text spans to `CharacterInventory` characters
-2. **Location cues** — Detect setting with inheritance across lines
-3. **Time cues** — Detect time of day with inheritance
-4. **POV tracking** — Explicit POV from italic/monologue lines
+```python
+from src.converter.c0_preprocess import preprocess
+from src.converter.c1_inventory import build_inventory, CharacterConfig
+from src.converter.c2_boundary import split_boundary
+from src.converter.c3_cues import annotate_cues, CuesConfig
+from src.converter.config import load_config
+
+prep = preprocess("novel.txt")
+inv = build_inventory(prep, CharacterConfig())
+beats = split_boundary(prep)
+cfg = load_config("configs/pipeline1.yaml")
+cues = annotate_cues(beats, inv, cfg.cues)
+
+# Access
+for cl in cues:
+    if cl.mentions:
+        print(f"Mentions: {[f'{m.text}→{m.resolved_to}' for m in cl.mentions]}")
+    if cl.loc_cue:
+        print(f"Location: {cl.loc_cue} (inherited={cl.loc_inherited})")
+    if cl.time_cue:
+        print(f"Time: {cl.time_cue.value} (inherited={cl.time_inherited})")
+    if cl.pov_character:
+        print(f"POV: {cl.pov_character}")
+```
+
+```bash
+# CLI
+python main.py novel.txt --stage 3 -o output.json
+```
+
+---
+
+## Pipeline Architecture
 
 ---
 
@@ -361,3 +392,15 @@ PYTHONPATH=. pytest tests/convert/ -v
 - `loc_cue` / `time_cue` → context for attribution confidence
 - `pov_character` → prior for coreference resolution
 - `raw_line.group_id` / `tag_of` → attribution tag linking
+
+---
+
+## Known Limitations (Dev)
+
+| Limitation | Details |
+|------------|---------|
+| **Setting keyword dictionary** | Fixed in `constants.py` (37 settings); new genres/domains need manual extension |
+| **Embedding fallback quality** | `all-MiniLM-L6-v2` general-purpose; may confuse similar settings (e.g., "tavern" vs "inn") |
+| **Time phrase ambiguity** | Phrases like "morning" in "morning star" or "Good morning" may false-trigger |
+| **POV tracking** | Only explicit on italic lines; narration focus (`current_pov`) not exposed in output |
+| **Inheritance reset** | Only resets at `scene_break_before`; soft boundaries (time/location change) don't reset |

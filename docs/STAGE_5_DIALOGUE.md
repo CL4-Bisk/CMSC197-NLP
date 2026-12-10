@@ -1,18 +1,52 @@
 # Stage 5: Dialogue Normalization (c5_dialogue)
 
 **Module:** `src/converter/c5_dialogue.py`  
-**Config:** `DialogueConfig`  
+**Config:** `DialogueConfig` (in `src/converter/config.py`)  
 **Input:** `list[AttributedLine]` (Corpus D)  
-**Output:** `list[DialogueLine]` (Corpus E)
+**Output:** `list[DialogueLine]` (Corpus E) — adds `kind` (narration/spoken/thought), `is_thought`, `raw_text` (merged), `stripped_tag`, `rewritten`  
+**Externals:** stdlib only (`dataclasses.replace`, `collections.defaultdict`, `re`)  
+**Purpose:** D1 (rule-based): classify lines, merge split quotes via `group_id`, strip attribution tags, merge adjacent same-speaker quotes. D2 (LLM): rewrite reported speech → direct speech (stubbed).  
+**Outputs to:** Stage 6 (c6_emotions) — `kind`/`is_thought` for emotion targets, `raw_text` for trigger spans, `speaker_id` for character-specific emotions
 
 ---
 
-## Purpose
+## Quick Start (User)
 
-Transform attributed dialogue lines into normalized VN-ready lines:
+```python
+from src.converter.c0_preprocess import preprocess
+from src.converter.c1_inventory import build_inventory, CharacterConfig
+from src.converter.c2_boundary import split_boundary
+from src.converter.c3_cues import annotate_cues, CuesConfig
+from src.converter.c4_speakers import cues_to_attributed, SpeakerConfig
+from src.converter.c5_dialogue import attributed_to_dialogue
+from src.converter.config import load_config
 
-1. **D1 (Rule-based):** Classify each line as `narration`, `spoken`, or `thought`; merge split quotes; strip attribution tags
-2. **D2 (LLM - stubbed):** Rewrite reported speech → direct speech; narrated thoughts → thought lines (future)
+cfg = load_config("configs/pipeline1.yaml")
+
+prep = preprocess("novel.txt", cfg.preprocess)
+inv = build_inventory(prep, cfg.characters)
+beats = split_boundary(prep, cfg.boundary)
+cues = annotate_cues(beats, inv, cfg.cues)
+attributed = cues_to_attributed(cues, inv, cfg.speaker)
+dialogue = attributed_to_dialogue(attributed, cfg.dialogue)
+
+# Access
+for dl in dialogue:
+    print(f"[{dl.kind}] {dl.raw_text[:80]}")
+    if dl.stripped_tag:
+        print(f"  (tag: {dl.stripped_tag[:60]})")
+    if dl.is_thought:
+        print(f"  ← THOUGHT")
+```
+
+```bash
+# CLI
+python main.py novel.txt --stage 5 -o output.json
+```
+
+---
+
+## Pipeline Architecture
 
 ---
 
@@ -333,3 +367,15 @@ PYTHONPATH=. pytest tests/convert/test_5_dialogue.py -v
 - `is_thought` → distinguishes internal vs external emotion
 - `attributed_line.speaker_id` → character-specific emotion profiles
 - `attributed_line.cued_line.loc_cue` / `time_cue` → situational context
+
+---
+
+## Known Limitations (Dev)
+
+| Limitation | Details |
+|------------|---------|
+| **Italic heuristic** | Word count ≥3 OR punctuation endings; may misclassify emphasis (`*really*`) as narration or fragments (`*No...`) as thought |
+| **Scare quote override** | Scare quotes always forced to narration even if Stage 4 assigned speaker (defensive) |
+| **Adjacent merge guard** | Only merges `kind="spoken"` + `raw.quoted=True`; prevents merging attributed narration but misses untagged same-speaker narration |
+| **Scene break awareness** | Pass 1 splits groups at scene breaks; Pass 2 checks `scene_break_before` on attributed lines — consistent but may split mid-conversation |
+| **D2 LLM stubbed** | `llm_fallback=True` returns `rewritten=False` unchanged; no actual rewriting implemented |

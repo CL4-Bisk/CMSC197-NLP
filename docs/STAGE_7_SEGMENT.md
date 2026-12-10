@@ -1,8 +1,50 @@
 # Stage 7: Scenario & Event Segmentation
 
 **Module:** `src/converter/c7_segment.py`  
-**Input:** Corpus F (`list[DialogueLine]` from Stage 6)  
-**Output:** `SegmentResult` — scenarios + events with line mappings
+**Config:** `SegmentConfig` (in `src/converter/config.py`)  
+**Input:** Corpus F (`list[DialogueLine]` from Stage 6) — `scene_break_before`, `time_cue`, `loc_cue`, `pov_character`, `speaker_id`, `kind`, `text`  
+**Output:** `SegmentResult` — `scenarios: list[Scenario]`, `events: list[Event]`, `line_to_scenario: dict[int, str]`  
+**Externals:** `sentence-transformers` (optional, for embedding tiebreaker)  
+**Purpose:** Segment narrative into scenarios (scenes) via hard boundaries (scene breaks, time/location/POV changes) + soft boundaries (character presence Jaccard + embeddings). Enforce minimum segment length. Group scenarios into events (chapter/time-gap/character-arc).  
+**Outputs to:** Stage 8 (c8_export) — scenarios/events/lines for VNScript assembly
+
+---
+
+## Quick Start (User)
+
+```python
+from src.converter.c0_preprocess import preprocess
+from src.converter.c1_inventory import build_inventory, CharacterConfig
+from src.converter.c2_boundary import split_boundary
+from src.converter.c3_cues import annotate_cues, CuesConfig
+from src.converter.c4_speakers import cues_to_attributed, SpeakerConfig
+from src.converter.c5_dialogue import attributed_to_dialogue
+from src.converter.c6_emotions import run_emotions
+from src.converter.c7_segment import segment_scenarios
+from src.converter.config import load_config
+
+cfg = load_config("configs/pipeline1.yaml")
+
+prep = preprocess("novel.txt", cfg.preprocess)
+inv = build_inventory(prep, cfg.characters)
+beats = split_boundary(prep, cfg.boundary)
+cues = annotate_cues(beats, inv, cfg.cues)
+attributed = cues_to_attributed(cues, inv, cfg.speaker)
+dialogue = attributed_to_dialogue(attributed, cfg.dialogue)
+dialogue = run_emotions(dialogue, cfg.emotions)
+segment_result = segment_scenarios(dialogue, cfg.segment)
+
+# Access
+for sc in segment_result.scenarios:
+    print(f"{sc.id}: {sc.name} (lines {sc.line_start}-{sc.line_end}, loc={sc.loc_cue}, time={sc.time_cue})")
+for evt in segment_result.events:
+    print(f"{evt.id}: {evt.name} (scenarios: {evt.scenario_ids})")
+```
+
+```bash
+# CLI
+python main.py novel.txt --stage 7 -o output.json
+```
 
 ---
 
@@ -221,12 +263,16 @@ Output JSON includes:
 
 ---
 
-## Known Limitations
+## Known Limitations (Dev)
 
-1. **No scene breaks detected** — Stage 0 doesn't find `***`/`---` markers, so all datasets show 0 scene breaks
-2. **POV character often N/A** — Only works when Stage 3 detects explicit POV (italic/monologue) or narrator exists
-3. **Rapid location alternation** — Creates many 1-3 line scenarios (tavern↔snowfield↔battlefield)
-4. **Character presence uses speaker_id** — Affected by Stage 4 pronoun resolution bugs (high "unknown" in 1st-person works)
+| Limitation | Details |
+|------------|---------|
+| **Scene break dependency** | Hard boundaries require Stage 0 scene breaks; if Stage 0 misses them, segmentation degrades |
+| **POV character often N/A** | Only works when Stage 3 detects explicit POV (italic/monologue) or narrator exists |
+| **Rapid location alternation** | Creates many 1-3 line scenarios (tavern↔snowfield↔battlefield); `min_segment_lines` merging helps but loses granularity |
+| **Character presence = speaker_id** | Affected by Stage 4 pronoun resolution bugs (high "unknown" in 1st-person works) |
+| **Embedding tiebreaker optional** | Disabled by default in light config; adds ~80 MB model when enabled |
+| **Event grouping** | Default `chapter` strategy = 1 event per chapter; `time_gap`/`character_arc` need tuning for multi-chapter events |
 
 ---
 

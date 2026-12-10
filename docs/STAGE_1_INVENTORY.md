@@ -1,15 +1,41 @@
 # Stage 1: Character Inventory (c1_inventory)
 
 **Module:** `src/converter/c1_inventory.py`  
-**Config:** `CharacterConfig`  
-**Input:** `PreprocessResult` (chapters with paragraphs + drop_log)  
-**Output:** `CharacterInventory`
+**Config:** `CharacterConfig` (in `src/converter/config.py`)  
+**Input:** `PreprocessResult` — `chapters: list[Chapter]` with `Paragraph.text`, `drop_log`  
+**Output:** `CharacterInventory` — `characters: list[Character]`, `narrator_id`, `registry: dict[alias→Character]`, `mention_index`  
+**Externals:** `spacy` (en_core_web_sm/trf), `rapidfuzz`, `fastcoref`/`lingmess` (optional)  
+**Purpose:** Extract character candidates via NER+POS, resolve coreferences, extract roles, cluster aliases (convention-aware), filter non-persons, detect narrator. Builds O(1) registry for downstream attribution.  
+**Outputs to:** Stage 2 (c2_boundary) — `registry`, `mention_index`, `characters`; Stage 3 (c3_cues) — mention linking
 
 ---
 
-## Purpose
+## Quick Start (User)
 
-Build a complete character inventory from the preprocessed corpus using a **multi-pass linguistic pipeline** — extracting candidates via NER/POS, optionally resolving coreferences, extracting role mentions, clustering aliases with convention-aware matching, filtering non-persons, and detecting the narrator.
+```python
+from src.converter.c0_preprocess import preprocess
+from src.converter.c1_inventory import build_inventory, CharacterConfig
+
+prep = preprocess("novel.txt")
+cfg = CharacterConfig(ner_model="spacy_sm", coref_model="fastcoref")
+inventory = build_inventory(prep, cfg)
+
+# Access
+for c in inventory.characters:
+    print(f"{c.id}: {c.canonical_name} ({c.kind}) aliases={c.aliases}")
+
+# O(1) registry lookup
+char = inventory.registry["wheeler"]
+```
+
+```bash
+# CLI
+python main.py novel.txt --stage 1 -o output.json
+```
+
+---
+
+## Pipeline Flow (9 Steps)
 
 ---
 
@@ -405,3 +431,16 @@ PYTHONPATH=. pytest tests/convert/test_1_inventory.py -v -m slow
 - `registry` → O(1) speaker lookup
 - `mention_index` → character positions for cue linking
 - `characters` → known speakers for attribution
+
+---
+
+## Known Limitations (Dev)
+
+| Limitation | Details |
+|------------|---------|
+| **Narrator detection without coref** | First-person narrator detection unreliable without `fastcoref`; falls back to name frequency (often wrong) |
+| **Chinese name ambiguity** | Single-token Chinese surnames (Lin, Wang, Chen) not merged; requires context at Stage 4 |
+| **spaCy transformer errors** | `en_core_web_trf` mislabels some ORG/LOC as PERSON (e.g., "Keter", "God"); minimal deny-list only catches known cases |
+| **Pronoun resolution** | Coref links pronouns to existing characters only; never creates new ones — missed antecedents = lost mentions |
+| **Role extraction scope** | Only runs on narration paragraphs (skips quoted text); roles inside dialogue not captured |
+| **Stable ID collisions** | `hash(canonical_name)[:8]` has theoretical collision risk (extremely low in practice) |
