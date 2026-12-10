@@ -14,7 +14,7 @@ dependencies = [
     "rapidfuzz>=3.8,<4",
     # NLP - transformer models (default config uses these)
     "spacy>=3.7,<4",
-    "numpy>=1.24,<2",
+    "numpy>=2.0,<3",
     "nrclex>=4.1,<5",          # Stage 6: Emotion tagging (NRC lexicon)
     "nltk>=3.8,<4",             # Stage 6: Required for NRCLex (punkt_tab tokenizer data)
     "transformers>=4.40,<5",    # Stage 1,6: BERT NER, distilroberta/GoEmotions
@@ -51,9 +51,17 @@ addopts = "-v --tb=short"
 [tool.ruff]
 target-version = "py310"
 line-length = 100
+extend-exclude = [".venv", "data/output"]
+
+[tool.ruff.lint]
 select = ["E", "F", "I", "W", "UP", "B", "C4", "DTZ", "T20", "PYI"]
 ignore = ["E501", "B008"]
-extend-exclude = [".venv", "data/output"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/converter/c1_inventory.py" = ["E402", "T201"]
+"src/converter/c5_dialogue.py" = ["T201"]
+"src/converter/c6_emotions.py" = ["T201"]
+"src/converter/constants.py" = ["T201"]
 
 [tool.mypy]
 python_version = "3.10"
