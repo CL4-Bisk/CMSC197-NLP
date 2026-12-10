@@ -14,12 +14,20 @@ from src.converter.c3_cues import annotate_cues, CuesConfig
 from src.converter.c4_speakers import assign_speakers, SpeakerConfig
 from src.converter.c5_dialogue import attributed_to_dialogue
 from src.converter.c6_emotions import run_emotions
+from src.converter.c6_emotions import NRCModel
 from src.converter.c7_segment import segment_scenarios
-from src.converter.c8_export import build_vnscript
+from src.converter.c8_export import (
+    _build_emotion_tags,
+    _nearest_rank_percentile,
+    _remap_emotions_for_part,
+    build_vnscript,
+)
 from src.converter.config import load_config
+from src.converter import pipeline as pipeline_module
 from src.converter.models import PreprocessResult
 from src.converter.validator import validate_vnscript
 from src.schema import VNScript, LineType
+from src.schema import EmotionTag, EmotionTrigger
 
 
 # --------------------------------------------------------------------------- #
@@ -486,8 +494,59 @@ def test_emotion_trigger_offsets_remapped_on_split(nis_agent_785_pipeline):
             if emo.trigger:
                 assert 0 <= emo.trigger.start <= emo.trigger.end <= len(line.text), \
                     f"Trigger offsets {emo.trigger.start}-{emo.trigger.end} out of bounds for text len {len(line.text)}"
-                # Note: trigger.text may not exactly match substring due to unicode normalization
-                # differences between NRC's span extraction and exported text. We only validate offsets.
+                assert emo.trigger.text == line.text[emo.trigger.start:emo.trigger.end]
+
+
+def test_emotion_trigger_uses_final_exported_line_text():
+    from types import SimpleNamespace
+
+    line = SimpleNamespace(
+        emotions=[{"label": "anger", "confidence": 0.8, "trigger_spans": [(7, 12)]}],
+        raw_text="prefix anger suffix",
+        attributed_line=SimpleNamespace(
+            cued_line=SimpleNamespace(raw_line=SimpleNamespace(text="anger"))
+        ),
+    )
+    tags = _build_emotion_tags(line, {"anger"})
+    assert tags[0].trigger == EmotionTrigger(text="anger", start=7, end=12)
+
+
+def test_split_emotion_trigger_text_is_clipped_to_part():
+    emotion = EmotionTag(
+        label="anger",
+        score=0.8,
+        trigger=EmotionTrigger(text="anger", start=7, end=12),
+    )
+    remapped = _remap_emotions_for_part([emotion], 0, 10, "prefix ang")
+    assert remapped[0].trigger == EmotionTrigger(text="ang", start=7, end=10)
+
+
+def test_nrc_trigger_offsets_use_original_unicode_text():
+    model = NRCModel(return_spans=True)
+    nrc = type("NRC", (), {"affect_dict": {"joy": ["joy"]}})()
+    assert model._find_word_spans("İ joy", "joy", nrc) == [(2, 5)]
+
+
+def test_pipeline_report_wall_time_includes_all_stages(monkeypatch):
+    import time
+    from types import SimpleNamespace
+
+    report = SimpleNamespace(wall_time_seconds=0.0)
+    runners = {stage: (lambda: None, []) for stage in range(9)}
+    runners[0] = (lambda: time.sleep(0.02), [])
+    runners[8] = (lambda: (None, report), [])
+    monkeypatch.setattr(pipeline_module, "STAGE_RUNNERS", runners)
+    monkeypatch.setattr(pipeline_module, "STAGE_OUTPUT_ARGS", {8: ["report"]})
+    monkeypatch.setattr(
+        pipeline_module,
+        "build_output",
+        lambda stage, **kwargs: kwargs,
+    )
+
+    result = pipeline_module.run_pipeline(
+        config=None, source="unused", target_stage=8
+    )
+    assert result["report"].wall_time_seconds >= 0.02
 
 
 def test_auto_split_default_true():
@@ -686,6 +745,16 @@ def test_round_trip_validation(nis_agent_785_pipeline):
     assert reparsed.meta.title == vnscript.meta.title
     assert len(reparsed.characters) == len(vnscript.characters)
     assert len(reparsed.events) == len(vnscript.events)
+
+
+# --------------------------------------------------------------------------- #
+# Report Statistics
+# --------------------------------------------------------------------------- #
+
+
+def test_nearest_rank_p90_for_small_sample():
+    assert _nearest_rank_percentile([1, 10], 0.9) == 10
+    assert _nearest_rank_percentile([1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 0.9) == 9
 
 
 # --------------------------------------------------------------------------- #

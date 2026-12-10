@@ -223,12 +223,12 @@ def test_merge_group_preserves_order():
     )
     dialogue, inv = run_full_pipeline(text)
     spoken = [d for d in dialogue if d.kind == "spoken"]
-    # "he" resolves to Elder Mei (coref), so Second + Third+fourth merge
-    # Result: 2 spoken lines: First, Second+Third+fourth
-    assert len(spoken) == 2
+    # The pronoun tag is ambiguous across groups, so it remains unresolved.
+    # The two quote fragments in that group still merge together.
+    assert len(spoken) == 3
     assert "First" in spoken[0].raw_text
     assert "Second" in spoken[1].raw_text
-    assert "Third" in spoken[1].raw_text and "fourth" in spoken[1].raw_text
+    assert "Third" in spoken[2].raw_text and "fourth" in spoken[2].raw_text
 
 
 def test_merge_split_on_scene_break():
@@ -262,12 +262,34 @@ def test_tag_line_not_in_output():
     assert "Lin Feng said" in spoken[0].stripped_tag
 
 
+def test_attribution_tag_is_restored_for_trailing_narration_clause():
+    text = (
+        'Chapter 1\n\n'
+        '"Okay..." I said, shifting a little closer to her. '
+        '"So: There\'s this man who hates his life."'
+    )
+    dialogue, _ = run_full_pipeline(text)
+    narration = [line.raw_text for line in dialogue if line.kind == "narration"]
+    assert "I said, shifting a little closer to her." in narration
+
+
+def test_comma_led_narration_fragment_joins_previous_clause():
+    text = (
+        'Chapter 1\n\n'
+        'The cult is named "Green", he himself is named "Red".'
+    )
+    dialogue, _ = run_full_pipeline(text)
+    narration = [line.raw_text for line in dialogue if line.kind == "narration"]
+    assert any("Green, he himself is named" in line for line in narration)
+    assert all(not line.lstrip().startswith(",") for line in narration)
+
+
 # --------------------------------------------------------------------------- #
 # Pass 2: Adjacent Same-Speaker Merging Tests
 # --------------------------------------------------------------------------- #
 
-def test_merge_adjacent_same_speaker():
-    """Consecutive quoted lines with same speaker → merged."""
+def test_adjacent_same_speaker_lines_in_separate_paragraphs_stay_separate():
+    """Paragraph boundaries preserve separate turns and their source references."""
     text = (
         'Chapter 1\n\n'
         'Lin Feng: "First line."\n\n'
@@ -275,7 +297,19 @@ def test_merge_adjacent_same_speaker():
     )
     dialogue, inv = run_full_pipeline(text)
     spoken = [d for d in dialogue if d.kind == "spoken"]
-    # Should merge into one
+    assert len(spoken) == 2
+    assert "First line" in spoken[0].raw_text
+    assert "Second line" in spoken[1].raw_text
+
+
+def test_merge_adjacent_same_speaker_within_paragraph():
+    """Explicitly tagged adjacent quotes in one paragraph can still be merged."""
+    text = (
+        'Chapter 1\n\n'
+        'Lin Feng: "First line." Lin Feng: "Second line."'
+    )
+    dialogue, _ = run_full_pipeline(text)
+    spoken = [line for line in dialogue if line.kind == "spoken"]
     assert len(spoken) == 1
     assert "First line" in spoken[0].raw_text
     assert "Second line" in spoken[0].raw_text

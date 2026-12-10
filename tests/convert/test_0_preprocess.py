@@ -159,6 +159,12 @@ def test_crlf_and_hard_wrap_joined_into_one_paragraph():
         ("Translated by SomeGroup", "noise_pattern"),
         ("Editor: Someone", "noise_pattern"),
         ("Previous Chapter | Next Chapter", "noise_pattern"),
+        ("Next: Immemorial", "noise_pattern"),
+        ("by qntm", "noise_pattern"),
+        ("Tap again to scroll to the top!", "noise_pattern"),
+        ("Redesign **", "noise_pattern"),
+        ("Redesign Legacy", "noise_pattern"),
+        ("All by qntm.", "noise_pattern"),
         ("Support me on Patreon for more chapters!", "promo"),
         ("© 2024 Some Author", "noise_pattern"),
     ],
@@ -177,6 +183,17 @@ def test_inline_note_removed():
 def test_prose_starting_with_an_is_not_noise():
     result = run("An old man sat by the road.\n\nTranslator was his job title, she said.")
     assert len(result.chapters[0].paragraphs) == 2
+
+
+def test_short_by_phrase_is_not_removed_as_a_byline():
+    result = run("By morning, the road was empty.")
+    assert texts(result.chapters[0].paragraphs) == ["By morning, the road was empty."]
+
+
+@pytest.mark.parametrize("byline", ["*Novel title* by qntm", "SCP-2256 by qntm"])
+def test_title_byline_is_removed_without_losing_title(byline):
+    result = run(byline)
+    assert texts(result.chapters[0].paragraphs) == [byline.rsplit(" by qntm", 1)[0]]
 
 
 def test_long_paragraph_mentioning_promo_word_kept():

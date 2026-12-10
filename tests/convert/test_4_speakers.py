@@ -119,7 +119,7 @@ def test_strategy_tag_internal():
     # First dialogue: pronoun tag with no previous speaker -> falls to nearest
     # Second dialogue: shares same tag -> tag method works
     methods = [d.speaker_method for d in dialogue]
-    assert "tag" in methods  # At least second dialogue uses tag
+    assert "coref_tag" in methods
     assert all(inv.registry["lin feng"].id == d.speaker_id for d in dialogue)
 
 
@@ -151,11 +151,11 @@ def test_strategy_tag_with_title():
 
 
 # --------------------------------------------------------------------------- #
-# Strategy 2: Coreference (Pronoun Resolution)
+# Speaker evidence from dialogue text
 # --------------------------------------------------------------------------- #
 
-def test_strategy_coref_he():
-    """Pronoun 'He' at start of dialogue."""
+def test_dialogue_initial_pronoun_is_not_a_speaker_tag():
+    """A pronoun in quoted content is not enough to resolve the speaker."""
     text = (
         'Chapter 1\n\n'
         'Lin Feng stood up. "I will win," he said.\n\n'
@@ -163,14 +163,10 @@ def test_strategy_coref_he():
     )
     attributed, inv = run_full_pipeline(text)
     dialogue = [a for a in attributed if a.speaker_id]
-    # Second dialogue starts with "He" -> coref
-    coref_dialogue = [d for d in dialogue if d.speaker_method == "coref"]
-    assert len(coref_dialogue) >= 1
-    assert inv.registry["lin feng"].id == coref_dialogue[0].speaker_id
+    assert all(d.speaker_method != "coref" for d in dialogue)
 
 
-def test_strategy_coref_she():
-    """Pronoun 'She' at start of dialogue."""
+def test_dialogue_initial_she_is_not_a_speaker_tag():
     # Use a clear name that NER will detect
     text = (
         'Chapter 1\n\n'
@@ -179,13 +175,10 @@ def test_strategy_coref_she():
     )
     attributed, inv = run_full_pipeline(text)
     dialogue = [a for a in attributed if a.speaker_id]
-    coref_dialogue = [d for d in dialogue if d.speaker_method == "coref"]
-    assert len(coref_dialogue) >= 1
-    assert any("mei" in c.canonical_name.lower() for c in inv.characters if c.id == coref_dialogue[0].speaker_id)
+    assert all(d.speaker_method != "coref" for d in dialogue)
 
 
-def test_strategy_coref_they():
-    """Pronoun 'They' at start of dialogue."""
+def test_dialogue_initial_they_is_not_a_speaker_tag():
     # No pronoun tag after second dialogue, so coref triggers
     text = (
         'Chapter 1\n\n'
@@ -194,9 +187,21 @@ def test_strategy_coref_they():
     )
     attributed, inv = run_full_pipeline(text)
     dialogue = [a for a in attributed if a.speaker_id]
-    coref_dialogue = [d for d in dialogue if d.speaker_method == "coref"]
-    assert len(coref_dialogue) >= 1
-    assert any("wei" in c.canonical_name.lower() for c in inv.characters if c.id == coref_dialogue[0].speaker_id)
+    assert all(d.speaker_method != "coref" for d in dialogue)
+
+
+def test_pronoun_attribution_does_not_reuse_previous_speaker():
+    text = (
+        'Chapter 1\n\n'
+        'Lin Feng said, "First."\n\n'
+        '"Second," she said.'
+    )
+    attributed, inv = run_full_pipeline(text)
+    quoted = [line for line in attributed if line.cued_line.raw_line.quoted]
+    assert len(quoted) == 2
+    assert quoted[0].speaker_id == inv.registry["lin feng"].id
+    assert quoted[1].speaker_id is None
+    assert quoted[1].speaker_method == "unknown"
 
 
 # --------------------------------------------------------------------------- #
@@ -420,9 +425,8 @@ def test_all_methods_covered():
     attributed, inv = run_full_pipeline(text)
     dialogue = [a for a in attributed if a.speaker_id]
     methods = set(d.speaker_method for d in dialogue)
-    # Should have at least tag, coref, and some fallback
+    # Speaker assignment uses explicit tags and contextual fallbacks.
     assert "tag" in methods
-    assert "coref" in methods
     # At least one fallback method
     assert any(m in methods for m in ["nearest", "alternation", "context"])
 
